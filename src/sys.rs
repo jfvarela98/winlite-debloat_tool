@@ -1,0 +1,328 @@
+//! Capa de acceso al sistema: registro, servicios, tareas, PowerShell.
+//! Solo funciona de verdad en Windows; en otros sistemas hay stubs para poder compilar y probar la logica.
+use crate::profile::RegValue;
+use anyhow::{anyhow, Result};
+use std::process::Command;
+
+fn q(s: &str) -> String {
+    s.replace('\'', "''")
+}
+
+/// Ejecuta un script de PowerShell y devuelve su salida estandar (UTF-8).
+pub fn ps(script: &str) -> Result<String> {
+    let full = format!(
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; {}",
+        script
+    );
+    let out = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &full,
+        ])
+        .output()
+        .map_err(|e| anyhow!("no se pudo ejecutar powershell: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let o = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Err(anyhow!("{}", if err.is_empty() { o } else { err }));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// Ejecuta un programa y devuelve (exito, stdout).
+pub fn run(cmd: &str, args: &[&str]) -> Result<(bool, String)> {
+    let out = Command::new(cmd)
+        .args(args)
+        .output()
+        .map_err(|e| anyhow!("{cmd}: {e}"))?;
+    Ok((
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+    ))
+}
+
+// ---------- Registro (implementacion por plataforma) ----------
+
+#[cfg(windows)]
+mod imp {
+    use super::*;
+    use std::borrow::Cow;
+    use winreg::enums::*;
+    use winreg::{RegKey, RegValue as RawValue};
+
+    fn root(hive: &str) -> Result<RegKey> {
+        match hive.to_ascii_uppercase().as_str() {
+            "HKLM" => Ok(RegKey::predef(HKEY_LOCAL_MACHINE)),
+            "HKCU" => Ok(RegKey::predef(HKEY_CURRENT_USER)),
+            h => Err(anyhow!("hive no soportado: {h}")),
+        }
+    }
+
+    pub fn is_admin() -> bool {
+        // fltmc solo funciona con privilegios de administrador.
+        Command::new("fltmc")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    pub fn reg_get(hive: &str, path: &str, name: &str) -> Option<RegValue> {
+        let k = root(hive).ok()?.open_subkey_with_flags(path, KEY_READ).ok()?;
+        let raw = k.get_raw_value(name).ok()?;
+        match raw.vtype {
+            RegType::REG_DWORD => {
+                let b = &raw.bytes;
+                if b.len() >= 4 {
+                    Some(RegValue::Dword(u32::from_le_bytes([b[0], b[1], b[2], b[3]])))
+                } else {
+                    None
+                }
+            }
+            RegType::REG_SZ | RegType::REG_EXPAND_SZ => {
+                k.get_value::<String, _>(name).ok().map(RegValue::Str)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn reg_set(hive: &str, path: &str, name: &str, val: &RegValue) -> Result<()> {
+        let r = root(hive)?;
+        let (k, _) = r.create_subkey_with_flags(path, KEY_WRITE)?;
+        match val {
+            RegValue::Dword(v) => k.set_value(name, v)?,
+            RegValue::Str(s) => k.set_value(name, s)?,
+        }
+        Ok(())
+    }
+
+    pub fn reg_delete(hive: &str, path: &str, name: &str) -> Result<()> {
+        let k = root(hive)?.open_subkey_with_flags(path, KEY_WRITE)?;
+        k.delete_value(name)?;
+        Ok(())
+    }
+
+    pub fn reg_names(hive: &str, path: &str) -> Vec<String> {
+        let k = match root(hive).and_then(|r| {
+            r.open_subkey_with_flags(path, KEY_READ)
+                .map_err(|e| anyhow!(e))
+        }) {
+            Ok(k) => k,
+            Err(_) => return vec![],
+        };
+        k.enum_values()
+            .filter_map(|r| r.ok())
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    pub fn reg_get_bin(hive: &str, path: &str, name: &str) -> Option<Vec<u8>> {
+        let k = root(hive).ok()?.open_subkey_with_flags(path, KEY_READ).ok()?;
+        let raw = k.get_raw_value(name).ok()?;
+        Some(raw.bytes.to_vec())
+    }
+
+    pub fn reg_set_bin(hive: &str, path: &str, name: &str, data: &[u8]) -> Result<()> {
+        let r = root(hive)?;
+        let (k, _) = r.create_subkey_with_flags(path, KEY_WRITE)?;
+        let raw = RawValue {
+            bytes: Cow::Owned(data.to_vec()),
+            vtype: RegType::REG_BINARY,
+        };
+        k.set_raw_value(name, &raw)?;
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code, unused_variables)]
+mod imp {
+    use super::*;
+
+    fn nw<T>() -> Result<T> {
+        Err(anyhow!("esta operacion solo funciona en Windows"))
+    }
+    pub fn is_admin() -> bool {
+        true
+    }
+    pub fn reg_get(hive: &str, path: &str, name: &str) -> Option<RegValue> {
+        None
+    }
+    pub fn reg_set(hive: &str, path: &str, name: &str, val: &RegValue) -> Result<()> {
+        nw()
+    }
+    pub fn reg_delete(hive: &str, path: &str, name: &str) -> Result<()> {
+        nw()
+    }
+    pub fn reg_names(hive: &str, path: &str) -> Vec<String> {
+        vec![]
+    }
+    pub fn reg_get_bin(hive: &str, path: &str, name: &str) -> Option<Vec<u8>> {
+        None
+    }
+    pub fn reg_set_bin(hive: &str, path: &str, name: &str, data: &[u8]) -> Result<()> {
+        nw()
+    }
+}
+
+pub use imp::{is_admin, reg_delete, reg_get, reg_get_bin, reg_names, reg_set, reg_set_bin};
+
+// ---------- Servicios ----------
+
+/// Tipo de inicio del servicio (0 boot, 1 system, 2 auto, 3 manual, 4 deshabilitado). None si no existe.
+pub fn service_start(name: &str) -> Option<u32> {
+    let path = format!(r"SYSTEM\CurrentControlSet\Services\{}", name);
+    match reg_get("HKLM", &path, "Start") {
+        Some(RegValue::Dword(v)) => Some(v),
+        _ => None,
+    }
+}
+
+pub fn service_set_start(name: &str, start: u32) -> Result<()> {
+    let mode = match start {
+        0 => "boot",
+        1 => "system",
+        2 => "auto",
+        3 => "demand",
+        4 => "disabled",
+        n => return Err(anyhow!("tipo de inicio invalido: {n}")),
+    };
+    let (ok, out) = run("sc.exe", &["config", name, "start=", mode])?;
+    if ok {
+        Ok(())
+    } else {
+        Err(anyhow!("sc config fallo: {}", out.trim()))
+    }
+}
+
+pub fn service_disable(name: &str) -> Result<()> {
+    let _ = run("sc.exe", &["stop", name]);
+    service_set_start(name, 4)
+}
+
+// ---------- Tareas programadas ----------
+
+pub fn task_state(path: &str, name: &str) -> Option<String> {
+    let s = ps(&format!(
+        "(Get-ScheduledTask -TaskPath '{}' -TaskName '{}' -ErrorAction SilentlyContinue).State",
+        q(path),
+        q(name)
+    ))
+    .ok()?;
+    let s = s.trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+pub fn task_set(path: &str, name: &str, enable: bool) -> Result<()> {
+    let verb = if enable { "Enable" } else { "Disable" };
+    ps(&format!(
+        "{}-ScheduledTask -TaskPath '{}' -TaskName '{}' -ErrorAction Stop | Out-Null",
+        verb,
+        q(path),
+        q(name)
+    ))?;
+    Ok(())
+}
+
+// ---------- Apps Appx ----------
+
+/// Devuelve (nombre, nombre completo) de los paquetes que coinciden con el patron.
+pub fn appx_find(pattern: &str) -> Vec<(String, String)> {
+    let out = ps(&format!(
+        "Get-AppxPackage -AllUsers -Name '{}' | ForEach-Object {{ $_.Name + '|' + $_.PackageFullName }}",
+        q(pattern)
+    ))
+    .unwrap_or_default();
+    out.lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            let (a, b) = l.split_once('|')?;
+            Some((a.to_string(), b.to_string()))
+        })
+        .collect()
+}
+
+pub fn appx_remove(full_name: &str) -> Result<()> {
+    ps(&format!(
+        "Remove-AppxPackage -Package '{}' -AllUsers -ErrorAction Stop",
+        q(full_name)
+    ))?;
+    Ok(())
+}
+
+// ---------- Defender ----------
+
+pub fn defender_exclusions() -> Result<Vec<String>> {
+    let out = ps("(Get-MpPreference).ExclusionPath")?;
+    Ok(out
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
+}
+
+pub fn defender_add(path: &str) -> Result<()> {
+    ps(&format!("Add-MpPreference -ExclusionPath '{}' -ErrorAction Stop", q(path)))?;
+    Ok(())
+}
+
+pub fn defender_remove(path: &str) -> Result<()> {
+    ps(&format!("Remove-MpPreference -ExclusionPath '{}' -ErrorAction Stop", q(path)))?;
+    Ok(())
+}
+
+// ---------- Otros ----------
+
+/// Crea un punto de restauracion. Devuelve "OK" o "NOCREADO" (Windows limita a uno cada 24 h).
+pub fn restore_point(desc: &str) -> Result<String> {
+    let out = ps(&format!(
+        "Enable-ComputerRestore -Drive ($env:SystemDrive + '\\') -ErrorAction SilentlyContinue; \
+         Checkpoint-Computer -Description '{}' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop \
+         -WarningAction SilentlyContinue -WarningVariable w; \
+         if ($w) {{ 'NOCREADO' }} else {{ 'OK' }}",
+        q(desc)
+    ))?;
+    Ok(out.trim().to_string())
+}
+
+/// TRIM en los volumenes fijos. Devuelve una linea por volumen.
+pub fn trim_volumes() -> Result<String> {
+    ps("Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' } | ForEach-Object { \
+        try { Optimize-Volume -DriveLetter $_.DriveLetter -ReTrim -ErrorAction Stop; 'OK:' + $_.DriveLetter } \
+        catch { 'OMITIDO:' + $_.DriveLetter + ':' + $_.Exception.Message } }")
+}
+
+/// Relanza este programa con permisos de administrador (aparece el aviso UAC).
+pub fn relaunch_elevated(args: &[String]) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let exe = exe.to_string_lossy().to_string();
+    let arglist = args
+        .iter()
+        .map(|a| {
+            if a.contains(' ') {
+                format!("\"{}\"", a)
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let script = if arglist.is_empty() {
+        format!("Start-Process -FilePath '{}' -Verb RunAs", q(&exe))
+    } else {
+        format!(
+            "Start-Process -FilePath '{}' -ArgumentList '{}' -Verb RunAs",
+            q(&exe),
+            q(&arglist)
+        )
+    };
+    ps(&script)?;
+    Ok(())
+}

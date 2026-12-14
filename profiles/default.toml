@@ -1,0 +1,272 @@
+name = "default"
+description = "Perfil general para Windows 11 (incluye LTSC)"
+
+# Programas de inicio que NO se desactivan (fase 3).
+[startup]
+keep = []
+
+# Paquetes Appx a quitar (fase 3). Esta fase NO se revierte con el respaldo.
+[appx]
+remove = [
+  "MSTeams",
+  "Microsoft.OneDriveSync",
+  "Microsoft.OneDrive.Photos",
+  "Microsoft.Office.ActionsServer",
+  "Microsoft.OfficePushNotificationUtility",
+  "MicrosoftWindows.NarratorExtension-*",
+  "MicrosoftWindows.NarratorScript.*",
+]
+
+# Carpetas a excluir del escaneo de Defender (fase 6). Pon aqui tus rutas de confianza.
+[defender]
+exclusions = []
+
+# Limite de RAM para WSL2/Docker en GB (fase 7). 0 = no tocar.
+[wsl]
+memory_gb = 0
+
+[[reg]]
+phase = 2
+desc = "Telemetria al nivel minimo (0)"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Microsoft\Windows\DataCollection'
+name = "AllowTelemetry"
+value = 0
+
+[[reg]]
+phase = 2
+desc = "Desactivar Windows Error Reporting"
+hive = "HKLM"
+path = 'SOFTWARE\Microsoft\Windows\Windows Error Reporting'
+name = "Disabled"
+value = 1
+
+[[reg]]
+phase = 2
+desc = "Sin experiencias personalizadas con datos de diagnostico"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Microsoft\Windows\CloudContent'
+name = "DisableTailoredExperiencesWithDiagnosticData"
+value = 1
+
+[[reg]]
+phase = 2
+desc = "ID de publicidad desactivado"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo'
+name = "DisabledByGroupPolicy"
+value = 1
+
+[[reg]]
+phase = 2
+desc = "Historial de actividad: feed"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Microsoft\Windows\System'
+name = "EnableActivityFeed"
+value = 0
+
+[[reg]]
+phase = 2
+desc = "Historial de actividad: publicar"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Microsoft\Windows\System'
+name = "PublishUserActivities"
+value = 0
+
+[[reg]]
+phase = 2
+desc = "Historial de actividad: subir"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Microsoft\Windows\System'
+name = "UploadUserActivities"
+value = 0
+
+[[reg]]
+phase = 2
+desc = "Sin contenido/apps sugeridas (consumer features)"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Microsoft\Windows\CloudContent'
+name = "DisableWindowsConsumerFeatures"
+value = 1
+
+[[reg]]
+phase = 2
+desc = "Optimizacion de entrega: solo HTTP (sin P2P)"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization'
+name = "DODownloadMode"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Sin sugerencias web (Bing) en busqueda de Inicio"
+hive = "HKCU"
+path = 'Software\Policies\Microsoft\Windows\Explorer'
+name = "DisableSearchBoxSuggestions"
+value = 1
+
+[[reg]]
+phase = 4
+desc = "Widgets / noticias desactivados"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Microsoft\Dsh'
+name = "AllowNewsAndInterests"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Sin transparencias"
+hive = "HKCU"
+path = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+name = "EnableTransparency"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Sin animaciones en la barra de tareas"
+hive = "HKCU"
+path = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+name = "TaskbarAnimations"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Sin animacion al minimizar/maximizar"
+hive = "HKCU"
+path = 'Control Panel\Desktop\WindowMetrics'
+name = "MinAnimate"
+value = "0"
+
+[[reg]]
+phase = 4
+desc = "Xbox Game Bar: captura en segundo plano desactivada"
+hive = "HKCU"
+path = 'SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR'
+name = "AppCaptureEnabled"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Xbox Game Bar: GameDVR desactivado"
+hive = "HKCU"
+path = 'System\GameConfigStore'
+name = "GameDVR_Enabled"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Modo Juego activado"
+hive = "HKCU"
+path = 'Software\Microsoft\GameBar'
+name = "AutoGameModeEnabled"
+value = 1
+
+[[reg]]
+phase = 4
+desc = "Sin apps sugeridas (panel de Inicio)"
+hive = "HKCU"
+path = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+name = "SystemPaneSuggestionsEnabled"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Sin instalacion silenciosa de apps sugeridas"
+hive = "HKCU"
+path = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+name = "SilentInstalledAppsEnabled"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Sin apps preinstaladas promocionadas"
+hive = "HKCU"
+path = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+name = "PreInstalledAppsEnabled"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Sin consejos y sugerencias de Windows"
+hive = "HKCU"
+path = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+name = "SubscribedContent-338389Enabled"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Inicio rapido desactivado (apagado completo real)"
+hive = "HKLM"
+path = 'SYSTEM\CurrentControlSet\Control\Session Manager\Power'
+name = "HiberbootEnabled"
+value = 0
+
+[[service]]
+phase = 2
+desc = "Telemetria (Connected User Experiences)"
+name = "DiagTrack"
+
+[[service]]
+phase = 2
+desc = "WAP Push (telemetria)"
+name = "dmwappushservice"
+
+[[service]]
+phase = 2
+desc = "Windows Error Reporting"
+name = "WerSvc"
+
+[[service]]
+phase = 2
+desc = "Mapas descargados"
+name = "MapsBroker"
+
+[[service]]
+phase = 2
+desc = "Geolocalizacion"
+name = "lfsvc"
+
+[[service]]
+phase = 2
+desc = "Modo demo de tienda"
+name = "RetailDemo"
+
+[[service]]
+phase = 2
+desc = "Registro remoto"
+name = "RemoteRegistry"
+
+[[service]]
+phase = 2
+desc = "Fax"
+name = "Fax"
+
+[[task]]
+phase = 2
+desc = "Compatibility Appraiser"
+path = '\Microsoft\Windows\Application Experience\'
+name = "Microsoft Compatibility Appraiser"
+
+[[task]]
+phase = 2
+desc = "ProgramDataUpdater"
+path = '\Microsoft\Windows\Application Experience\'
+name = "ProgramDataUpdater"
+
+[[task]]
+phase = 2
+desc = "CEIP Consolidator"
+path = '\Microsoft\Windows\Customer Experience Improvement Program\'
+name = "Consolidator"
+
+[[task]]
+phase = 2
+desc = "CEIP UsbCeip"
+path = '\Microsoft\Windows\Customer Experience Improvement Program\'
+name = "UsbCeip"
+
+[[task]]
+phase = 2
+desc = "Disk Diagnostic Data Collector"
+path = '\Microsoft\Windows\DiskDiagnostic\'
+name = "Microsoft-Windows-DiskDiagnosticDataCollector"
