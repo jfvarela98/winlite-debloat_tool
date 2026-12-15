@@ -1,9 +1,21 @@
 [package]
 name = "winlite"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "Auditoria y debloat reversible de Windows 11 con perfiles TOML"
 license = "MIT"
+
+[lib]
+name = "winlite"
+path = "src/lib.rs"
+
+[[bin]]
+name = "winlite"
+path = "src/main.rs"
+
+[[bin]]
+name = "winlite-cli"
+path = "src/bin/winlite-cli.rs"
 
 [dependencies]
 anyhow = "1"
@@ -11,12 +23,14 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts"] }
+rfd = "0.15"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 
 [profile.release]
-opt-level = "z"
+opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true

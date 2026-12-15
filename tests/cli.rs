@@ -3,7 +3,7 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 fn winlite(args: &[&str], stdin: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_winlite"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_winlite-cli"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -71,7 +71,7 @@ fn audit_of_every_phase_succeeds() {
 #[cfg(windows)]
 #[test]
 fn double_click_flow_answering_no_changes_nothing() {
-    let o = winlite(&[], "n\n\n");
+    let o = winlite(&["interactive"], "n\n\n");
     let t = text(&o);
     assert!(o.status.success(), "{t}");
     assert!(t.contains("No se aplico nada."), "{t}");

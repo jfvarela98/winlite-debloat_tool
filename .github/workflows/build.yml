@@ -13,6 +13,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -29,16 +30,28 @@ jobs:
         run: cargo build --release
       - name: Prueba completa (aplicar y revertir)
         shell: powershell
-        run: .\scripts\ci-e2e.ps1 -Exe target\release\winlite.exe
+        run: .\scripts\ci-e2e.ps1 -Exe target\release\winlite-cli.exe
+      - name: Prueba de la interfaz (abre, dibuja y captura)
+        shell: powershell
+        run: |
+          $env:WINLITE_SHOT = Join-Path $env:RUNNER_TEMP 'interfaz.png'
+          $p = Start-Process target\release\winlite.exe -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "La interfaz no dibujo nada (codigo $($p.ExitCode))" }
+          if (-not (Test-Path $env:WINLITE_SHOT)) { throw 'No se genero la captura' }
+          Copy-Item $env:WINLITE_SHOT interfaz.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: captura-interfaz
+          path: interfaz.png
       - name: Empaquetar
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist/winlite | Out-Null
-          Copy-Item target/release/winlite.exe dist/
-          Copy-Item target/release/winlite.exe, README.md dist/winlite/
+          Copy-Item target/release/winlite.exe, target/release/winlite-cli.exe dist/
+          Copy-Item target/release/winlite.exe, target/release/winlite-cli.exe, README.md dist/winlite/
           Copy-Item profiles dist/winlite/ -Recurse
           Compress-Archive dist/winlite/* dist/winlite-portable-x64.zip
-          Get-FileHash dist/winlite.exe, dist/winlite-portable-x64.zip |
+          Get-FileHash dist/winlite.exe, dist/winlite-cli.exe, dist/winlite-portable-x64.zip |
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
@@ -46,6 +59,7 @@ jobs:
           name: winlite-windows-x64
           path: |
             dist/winlite.exe
+            dist/winlite-cli.exe
             dist/winlite-portable-x64.zip
             dist/SHA256SUMS.txt
       - name: Publicar en Releases
@@ -55,13 +69,16 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/winlite.exe
+            dist/winlite-cli.exe
             dist/winlite-portable-x64.zip
             dist/SHA256SUMS.txt
           body: |
             Portable para Windows 10/11 de 64 bits. No necesita instalacion ni runtimes.
 
-            **Uso:** descarga `winlite.exe` y haz doble clic. Muestra el estado y pregunta antes de aplicar.
+            **Uso:** descarga `winlite.exe` y haz doble clic. Es la interfaz grafica: revisa tu Windows, marca lo que quieres con las casillas y pulsa **Aplicar cambios**.
 
-            - `winlite-portable-x64.zip`: el programa, el README y los perfiles para editar.
-            - El ejecutable no esta firmado: si aparece SmartScreen, "Mas informacion" y "Ejecutar de todas formas".
-            - Cada fase guarda un respaldo en `backups\`. Quitar apps y la limpieza de disco no se revierten.
+            - `winlite.exe`: interfaz grafica.
+            - `winlite-cli.exe`: version de consola (`winlite-cli audit`, `winlite-cli apply --phase 2,4`...).
+            - `winlite-portable-x64.zip`: los dos programas, el README y los perfiles para editar.
+            - Los ejecutables no estan firmados: si aparece SmartScreen, "Mas informacion" y "Ejecutar de todas formas".
+            - Cada fase guarda un respaldo en `backups\` junto al programa. Quitar apps y la limpieza de disco no se revierten.

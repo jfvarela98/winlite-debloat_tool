@@ -1,6 +1,6 @@
 # winlite
 
-Programa en Rust (un solo `.exe`) para **auditar** y **limpiar Windows 11** de forma reversible, por fases y con perfiles en TOML.
+Programa en Rust (un `.exe` con interfaz gráfica y otro de consola, sin instalación) para **auditar** y **limpiar Windows 11** de forma reversible, por fases y con perfiles en TOML.
 Pensado para dejar rápido un Windows recién instalado como el de mi Acer Nitro 5 (LTSC) y repetirlo en el PC nuevo.
 
 > Aviso: modifica el registro, servicios y tareas del sistema. Crea un punto de restauración (fase 1) y guarda un respaldo `.json` de cada fase para poder revertir. Quitar apps de Microsoft (fase 3), la limpieza de disco (fase 5) **no se revierten**. Probado solo en Windows 11 IoT Enterprise LTSC 25H2; en otras ediciones audita primero.
@@ -8,15 +8,18 @@ Pensado para dejar rápido un Windows recién instalado como el de mi Acer Nitro
 ## En un PC nuevo (pocos clics)
 
 1. Instala Windows y actualiza.
-2. Descarga `winlite.exe` desde la página de **Releases** de este repositorio. Es portable: no se instala ni necesita nada más (Windows 10/11 de 64 bits). `winlite-portable-x64.zip` añade este README y los perfiles.
+2. Descarga `winlite.exe` desde la página de **Releases** de este repositorio. Es portable: no se instala ni necesita nada más (Windows 10/11 de 64 bits). `winlite-portable-x64.zip` añade la versión de consola, este README y los perfiles.
    No está firmado: si aparece SmartScreen, pulsa *Más información* → *Ejecutar de todas formas*.
 3. Doble clic en `winlite.exe`:
-   - muestra el estado actual (qué ya está aplicado y qué falta),
-   - te pregunta si aplicar las fases 1 a 4,
-   - pide permisos de administrador (aviso UAC) y aplica.
+   - **Resumen** muestra cuánto de cada área ya está aplicado.
+   - En cada sección (Privacidad, Inicio y apps, Interfaz, Limpieza, Defender, WSL) marca con las casillas lo que quieres. Cada ajuste dice qué valor tiene ahora y cuál quedará.
+   - Pulsa **Reiniciar como administrador** (aviso de Windows) y luego **Aplicar cambios**. Verás el progreso y el registro en vivo.
+   - **Respaldos** permite revertir cualquier fase con un botón.
 4. Reinicia.
 
-Para compilarlo tú mismo: instala Rust (`winget install Rustlang.Rustup`) y ejecuta `cargo build --release`; el programa queda en `target\release\winlite.exe`.
+La selección *Recomendada* marca todo lo reversible que falta. Lo que no se puede deshacer (quitar apps de Microsoft, limpieza de disco) empieza desmarcado y pide confirmación aparte.
+
+Para compilarlo tú mismo: instala Rust (`winget install Rustlang.Rustup`) y ejecuta `cargo build --release`; los programas quedan en `target\release\`.
 
 ## Fases
 
@@ -30,18 +33,18 @@ Para compilarlo tú mismo: instala Rust (`winget install Rustlang.Rustup`) y eje
 | 6 | Exclusiones de Defender (carpetas de Unity, Steam…) | Sí |
 | 7 | Límite de RAM para WSL2/Docker (`.wslconfig`) | Sí |
 
-## Uso
+## Consola (`winlite-cli.exe`)
 
 ```powershell
-winlite                                  # modo interactivo (doble clic)
-winlite phases                           # lista las fases
-winlite audit                            # estado de todas las fases, sin cambiar nada
-winlite audit --phase 2,4
-winlite apply --phase 1,2,3,4            # pide confirmación en cada fase
-winlite apply --phase 1,2,3,4 --yes      # sin confirmaciones
-winlite apply --phase 6 --defender-path "D:\Unity" --defender-path "D:\SteamLibrary"
-winlite apply --phase 7 --wsl-memory-gb 6
-winlite revert .\backups\backup_fase2_XXXXXXXXXX.json
+winlite-cli                                  # modo interactivo (doble clic)
+winlite-cli phases                           # lista las fases
+winlite-cli audit                            # estado de todas las fases, sin cambiar nada
+winlite-cli audit --phase 2,4
+winlite-cli apply --phase 1,2,3,4            # pide confirmación en cada fase
+winlite-cli apply --phase 1,2,3,4 --yes      # sin confirmaciones
+winlite-cli apply --phase 6 --defender-path "D:\Unity" --defender-path "D:\SteamLibrary"
+winlite-cli apply --phase 7 --wsl-memory-gb 6
+winlite-cli revert .\backups\backup_fase2_XXXXXXXXXX.json
 ```
 
 Los respaldos se guardan en una carpeta `backups` junto al `.exe` (si no se puede escribir ahí, en `%LOCALAPPDATA%\winlite\backups`).
@@ -56,8 +59,8 @@ Un perfil es un `.toml` con lo que se revisa y se cambia. Incluidos:
 - `nitro5`: el de mi Acer Nitro 5; además conserva en el inicio `Twinkle Tray` y `OemDrv`.
 
 ```powershell
-winlite --profile nitro5 audit
-winlite --profile .\profiles\mi-pc.toml apply --phase 2
+winlite-cli --profile nitro5 audit
+winlite-cli --profile .\profiles\mi-pc.toml apply --phase 2
 ```
 
 Para crear el de otro PC copia `profiles/default.toml`, cambia `name`, la lista `[startup] keep`, `[defender] exclusions`, `[wsl] memory_gb` y añade o quita bloques `[[reg]]`, `[[service]]` y `[[task]]` (solo en las fases 2 y 4). Tras editar un perfil incluido hay que recompilar; los perfiles pasados por ruta se leen al ejecutar.

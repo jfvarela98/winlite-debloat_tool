@@ -2,11 +2,26 @@
 //! Solo funciona de verdad en Windows; en otros sistemas hay stubs para poder compilar y probar la logica.
 use crate::profile::RegValue;
 use anyhow::{anyhow, Result};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
+
+/// Los procesos hijos no deben abrir ventanas de consola (la interfaz grafica no tiene una).
+#[cfg(windows)]
+fn hidden(mut c: Command) -> Command {
+    use std::os::windows::process::CommandExt;
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    c
+}
+
+#[cfg(not(windows))]
+fn hidden(c: Command) -> Command {
+    c
+}
 
 fn q(s: &str) -> String {
-    s.replace('\'', "''")
+    s.replace('\'', "\'\'")
 }
 
 /// Ruta completa de una herramienta de Windows. Se usa en vez del nombre suelto para que un
@@ -30,7 +45,7 @@ pub fn ps(script: &str) -> Result<String> {
         script
     );
     // PSModulePath heredado de PowerShell 7 impide cargar modulos en Windows PowerShell.
-    let out = Command::new(system_tool("powershell.exe"))
+    let out = hidden(Command::new(system_tool("powershell.exe")))
         .env_remove("PSModulePath")
         .args([
             "-NoProfile",
@@ -52,7 +67,7 @@ pub fn ps(script: &str) -> Result<String> {
 
 /// Ejecuta un programa y devuelve (exito, stdout).
 pub fn run(cmd: &str, args: &[&str]) -> Result<(bool, String)> {
-    let out = Command::new(system_tool(cmd))
+    let out = hidden(Command::new(system_tool(cmd)))
         .args(args)
         .output()
         .map_err(|e| anyhow!("{cmd}: {e}"))?;
@@ -81,10 +96,13 @@ mod imp {
 
     pub fn is_admin() -> bool {
         // fltmc solo funciona con privilegios de administrador.
-        Command::new(system_tool("fltmc.exe"))
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        static ADMIN: OnceLock<bool> = OnceLock::new();
+        *ADMIN.get_or_init(|| {
+            hidden(Command::new(system_tool("fltmc.exe")))
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        })
     }
 
     pub fn reg_get(hive: &str, path: &str, name: &str) -> Option<RegValue> {
@@ -241,19 +259,35 @@ pub fn service_disable(name: &str) -> Result<()> {
 
 // ---------- Tareas programadas ----------
 
-pub fn task_state(path: &str, name: &str) -> Option<String> {
-    let s = ps(&format!(
-        "(Get-ScheduledTask -TaskPath '{}' -TaskName '{}' -ErrorAction SilentlyContinue).State",
-        q(path),
-        q(name)
-    ))
-    .ok()?;
-    let s = s.trim().to_string();
-    if s.is_empty() {
-        None
-    } else {
-        Some(s)
+/// Estado de varias tareas con una sola llamada a PowerShell. La clave es (ruta, nombre).
+pub fn task_states(tasks: &[(String, String)]) -> HashMap<(String, String), String> {
+    let mut map = HashMap::new();
+    if tasks.is_empty() {
+        return map;
     }
+    let mut script = String::new();
+    for (p, n) in tasks {
+        script.push_str(&format!(
+            "$t = Get-ScheduledTask -TaskPath '{}' -TaskName '{}' -ErrorAction SilentlyContinue; \
+             if ($t) {{ '{}|{}|' + $t.State }}; ",
+            q(p),
+            q(n),
+            q(p),
+            q(n)
+        ));
+    }
+    for l in ps(&script).unwrap_or_default().lines() {
+        let mut it = l.trim().splitn(3, '|');
+        if let (Some(p), Some(n), Some(st)) = (it.next(), it.next(), it.next()) {
+            map.insert((p.to_string(), n.to_string()), st.to_string());
+        }
+    }
+    map
+}
+
+pub fn task_state(path: &str, name: &str) -> Option<String> {
+    task_states(&[(path.to_string(), name.to_string())])
+        .remove(&(path.to_string(), name.to_string()))
 }
 
 pub fn task_set(path: &str, name: &str, enable: bool) -> Result<()> {
@@ -269,23 +303,53 @@ pub fn task_set(path: &str, name: &str, enable: bool) -> Result<()> {
 
 // ---------- Apps Appx ----------
 
-/// Devuelve (nombre, nombre completo) de los paquetes que coinciden con el patron.
+/// Coincidencia con comodines `*` sin distinguir mayusculas.
+pub fn wild_match(pattern: &str, text: &str) -> bool {
+    let (p, t) = (pattern.to_lowercase(), text.to_lowercase());
+    let parts: Vec<&str> = p.split('*').collect();
+    if parts.len() == 1 {
+        return p == t;
+    }
+    let mut rest = t.as_str();
+    if !rest.starts_with(parts[0]) {
+        return false;
+    }
+    rest = &rest[parts[0].len()..];
+    for (i, part) in parts.iter().enumerate().skip(1) {
+        if i == parts.len() - 1 {
+            return rest.ends_with(part);
+        }
+        match rest.find(part) {
+            Some(pos) => rest = &rest[pos + part.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Todos los paquetes Appx como (nombre, nombre completo), en una sola llamada.
 /// `all_users` requiere administrador; sin el solo se ven los del usuario actual.
-pub fn appx_find(pattern: &str, all_users: bool) -> Result<Vec<(String, String)>> {
+pub fn appx_list(all_users: bool) -> Result<Vec<(String, String)>> {
     let scope = if all_users { "-AllUsers " } else { "" };
     let out = ps(&format!(
-        "Get-AppxPackage {}-Name '{}' -ErrorAction Stop | ForEach-Object {{ $_.Name + '|' + $_.PackageFullName }}",
-        scope,
-        q(pattern)
+        "Get-AppxPackage {}-ErrorAction Stop | ForEach-Object {{ $_.Name + '|' + $_.PackageFullName }}",
+        scope
     ))?;
     Ok(out
         .lines()
         .filter_map(|l| {
-            let l = l.trim();
-            let (a, b) = l.split_once('|')?;
+            let (a, b) = l.trim().split_once('|')?;
             Some((a.to_string(), b.to_string()))
         })
         .collect())
+}
+
+/// Paquetes de `all` que coinciden con alguno de los patrones.
+pub fn appx_match(all: &[(String, String)], patterns: &[String]) -> Vec<(String, String)> {
+    all.iter()
+        .filter(|(n, _)| patterns.iter().any(|p| wild_match(p, n)))
+        .cloned()
+        .collect()
 }
 
 pub fn appx_remove(full_name: &str) -> Result<()> {
@@ -300,6 +364,11 @@ pub fn appx_remove(full_name: &str) -> Result<()> {
 
 pub fn defender_exclusions() -> Result<Vec<String>> {
     let out = ps("(Get-MpPreference).ExclusionPath")?;
+    if out.trim_start().starts_with("N/A") {
+        return Err(anyhow!(
+            "se necesita administrador para ver las exclusiones"
+        ));
+    }
     Ok(out
         .lines()
         .map(|l| l.trim().to_string())
@@ -393,9 +462,64 @@ pub fn relaunch_elevated(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// RAM total en GB (redondeada hacia abajo), para sugerir el limite de WSL.
+pub fn total_ram_gb() -> u32 {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemStatus {
+            length: u32,
+            load: u32,
+            total_phys: u64,
+            avail_phys: u64,
+            total_page: u64,
+            avail_page: u64,
+            total_virtual: u64,
+            avail_virtual: u64,
+            avail_ext: u64,
+        }
+        extern "system" {
+            fn GlobalMemoryStatusEx(m: *mut MemStatus) -> i32;
+        }
+        let mut m = MemStatus {
+            length: std::mem::size_of::<MemStatus>() as u32,
+            load: 0,
+            total_phys: 0,
+            avail_phys: 0,
+            total_page: 0,
+            avail_page: 0,
+            total_virtual: 0,
+            avail_virtual: 0,
+            avail_ext: 0,
+        };
+        // SAFETY: estructura valida con `length` inicializado, como exige la API.
+        if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 {
+            return ((m.total_phys + (1 << 29)) >> 30) as u32;
+        }
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcard_matching() {
+        assert!(wild_match("MSTeams", "msteams"));
+        assert!(!wild_match("MSTeams", "MSTeams2"));
+        assert!(wild_match(
+            "MicrosoftWindows.NarratorExtension-*",
+            "MicrosoftWindows.NarratorExtension-en-US"
+        ));
+        assert!(wild_match(
+            "*Narrator*",
+            "MicrosoftWindows.NarratorScript.x"
+        ));
+        assert!(wild_match("A*B*C", "aXXbYYc"));
+        assert!(!wild_match("A*B*C", "aXXcYYb"));
+        assert!(!wild_match("a*b", "a"));
+    }
 
     #[test]
     fn quoting_follows_windows_rules() {
@@ -422,6 +546,7 @@ mod tests {
         assert!(service_start("EventLog").is_some());
         assert!(service_start("winlite-no-existe").is_none());
         assert!(task_state(r"\winlite\", "no-existe").is_none());
-        assert!(appx_find("winlite.no.existe", false).unwrap().is_empty());
+        let all = appx_list(false).unwrap();
+        assert!(appx_match(&all, &["winlite.no.existe".into()]).is_empty());
     }
 }

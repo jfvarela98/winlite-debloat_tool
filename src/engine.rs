@@ -1,6 +1,6 @@
 //! Logica de auditoria, aplicacion y reversion por fases.
 use crate::profile::{Profile, RegItem, RegValue, ServiceItem, TaskItem, PHASES};
-use crate::sys;
+use crate::{out, say, sys};
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -75,7 +75,7 @@ pub enum Backup {
 }
 
 impl Backup {
-    fn label(&self) -> &str {
+    pub fn label(&self) -> &str {
         match self {
             Backup::Reg { label, .. }
             | Backup::Service { label, .. }
@@ -87,7 +87,7 @@ impl Backup {
     }
 }
 
-fn backup_dir() -> PathBuf {
+pub fn backup_dir() -> PathBuf {
     let base = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
@@ -96,7 +96,7 @@ fn backup_dir() -> PathBuf {
 }
 
 /// Carpeta alternativa si no se puede escribir junto al .exe (USB protegido, Archivos de programa...).
-fn fallback_backup_dir() -> PathBuf {
+pub fn fallback_backup_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
@@ -163,12 +163,12 @@ impl Ctx {
         }
     }
 
-    fn fail(&mut self, what: &str, e: impl std::fmt::Display) {
+    pub fn fail(&mut self, what: &str, e: impl std::fmt::Display) {
         self.failures += 1;
-        println!("FALLO: {} -> {}", what, e);
+        say!("FALLO: {} -> {}", what, e);
     }
 
-    fn confirm(&self, msg: &str) -> bool {
+    pub fn confirm(&self, msg: &str) -> bool {
         if self.yes {
             return true;
         }
@@ -181,7 +181,7 @@ impl Ctx {
         is_yes(&line)
     }
 
-    fn save_backup(&mut self, tag: &str) {
+    pub fn save_backup(&mut self, tag: &str) {
         if self.backups.is_empty() {
             return;
         }
@@ -193,8 +193,8 @@ impl Ctx {
             });
         match res {
             Ok(file) => {
-                println!("Respaldo guardado: {}", file.display());
-                println!("Para revertir: winlite revert \"{}\"", file.display());
+                say!("Respaldo guardado: {}", file.display());
+                say!("Para revertir: winlite-cli revert \"{}\"", file.display());
                 self.last_backup = Some(file);
             }
             Err(e) => self.fail("guardar el respaldo (los cambios NO se podran revertir)", e),
@@ -213,23 +213,44 @@ pub fn is_yes(s: &str) -> bool {
 // ---------- Filas de estado (fases 2 y 4) ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum St {
+pub enum St {
     Applied,
     Pending,
     Missing,
 }
 
-enum Item {
+#[derive(Clone)]
+pub enum Item {
     Reg(RegItem, Option<RegValue>),
     Svc(ServiceItem, u32),
     Task(TaskItem),
 }
 
-struct Row {
-    st: St,
-    cur: String,
-    desc: String,
-    item: Item,
+#[derive(Clone)]
+pub struct Row {
+    pub st: St,
+    pub cur: String,
+    pub desc: String,
+    pub item: Item,
+}
+
+impl Row {
+    /// Valor que dejara el cambio.
+    pub fn target(&self) -> String {
+        match &self.item {
+            Item::Reg(i, _) => fmt_val(&i.value),
+            Item::Svc(..) | Item::Task(_) => "Disabled".to_string(),
+        }
+    }
+
+    /// Ubicacion tecnica del cambio.
+    pub fn detail(&self) -> String {
+        match &self.item {
+            Item::Reg(i, _) => format!("{}\\{} : {}", i.hive, i.path, i.name),
+            Item::Svc(i, _) => format!("Servicio {}", i.name),
+            Item::Task(i) => format!("Tarea {}{}", i.path, i.name),
+        }
+    }
 }
 
 fn fmt_val(v: &RegValue) -> String {
@@ -256,10 +277,10 @@ fn print_row(st: St, desc: &str, cur: &str) {
         St::Pending => "[PEND]",
         St::Missing => "[ -- ]",
     };
-    println!("  {} {}  ({})", tag, desc, cur);
+    say!("  {} {}  ({})", tag, desc, cur);
 }
 
-fn collect_rows(p: &Profile, phase: u8) -> Vec<Row> {
+pub fn collect_rows(p: &Profile, phase: u8) -> Vec<Row> {
     let mut rows = vec![];
     for i in p.reg.iter().filter(|i| i.phase == phase) {
         let cur = sys::reg_get(&i.hive, &i.path, &i.name);
@@ -288,11 +309,18 @@ fn collect_rows(p: &Profile, phase: u8) -> Vec<Row> {
             item: Item::Svc(i.clone(), old),
         });
     }
+    let wanted: Vec<(String, String)> = p
+        .task
+        .iter()
+        .filter(|i| i.phase == phase)
+        .map(|i| (i.path.clone(), i.name.clone()))
+        .collect();
+    let states = sys::task_states(&wanted);
     for i in p.task.iter().filter(|i| i.phase == phase) {
-        let (st, txt) = match sys::task_state(&i.path, &i.name) {
+        let (st, txt) = match states.get(&(i.path.clone(), i.name.clone())) {
             None => (St::Missing, "no existe".to_string()),
-            Some(s) if s == "Disabled" => (St::Applied, s),
-            Some(s) => (St::Pending, s),
+            Some(s) if s == "Disabled" => (St::Applied, s.clone()),
+            Some(s) => (St::Pending, s.clone()),
         };
         rows.push(Row {
             st,
@@ -339,58 +367,73 @@ fn apply_row(ctx: &mut Ctx, r: &Row) -> Result<()> {
     Ok(())
 }
 
+/// Aplica las filas indicadas, una a una, registrando exito o fallo de cada una.
+pub fn apply_rows(ctx: &mut Ctx, rows: &[Row]) {
+    for r in rows {
+        match apply_row(ctx, r) {
+            Ok(_) => say!("OK: {}", r.desc),
+            Err(e) => ctx.fail(&r.desc, e),
+        }
+        out::step();
+    }
+}
+
 fn items_phase(ctx: &mut Ctx, n: u8) -> Result<()> {
     let rows = collect_rows(&ctx.profile, n);
     if rows.is_empty() {
-        println!("  (sin entradas en este perfil)");
+        say!("  (sin entradas en este perfil)");
         return Ok(());
     }
     for r in &rows {
         print_row(r.st, &r.desc, &r.cur);
     }
-    let pend: Vec<&Row> = rows.iter().filter(|r| r.st == St::Pending).collect();
-    println!("Pendientes: {} de {}", pend.len(), rows.len());
+    let pend: Vec<Row> = rows
+        .iter()
+        .filter(|r| r.st == St::Pending)
+        .cloned()
+        .collect();
+    say!("Pendientes: {} de {}", pend.len(), rows.len());
     if ctx.audit || pend.is_empty() {
         return Ok(());
     }
     if !ctx.confirm(&format!("Aplicar {} cambios de esta fase?", pend.len())) {
-        println!("Fase omitida.");
+        say!("Fase omitida.");
         return Ok(());
     }
-    for r in pend {
-        match apply_row(ctx, r) {
-            Ok(_) => println!("OK: {}", r.desc),
-            Err(e) => ctx.fail(&r.desc, e),
-        }
-    }
+    apply_rows(ctx, &pend);
     Ok(())
 }
 
 // ---------- Fase 1: punto de restauracion ----------
 
-fn phase1(ctx: &mut Ctx) -> Result<()> {
-    println!("Crea un punto de restauracion del sistema.");
-    if ctx.audit {
-        return Ok(());
-    }
+pub fn create_restore_point(ctx: &mut Ctx) {
     match sys::restore_point("winlite") {
-        Ok(s) if s.contains("OK") => println!("Punto de restauracion creado."),
-        Ok(_) => println!(
+        Ok(s) if s.contains("OK") => say!("Punto de restauracion creado."),
+        Ok(_) => say!(
             "No se creo uno nuevo: ya existe uno de las ultimas 24 h (sirve igual como respaldo)."
         ),
         Err(e) => ctx.fail("crear el punto de restauracion", e),
+    }
+    out::step();
+}
+
+fn phase1(ctx: &mut Ctx) -> Result<()> {
+    say!("Crea un punto de restauracion del sistema.");
+    if !ctx.audit {
+        create_restore_point(ctx);
     }
     Ok(())
 }
 
 // ---------- Fase 3: inicio y apps ----------
 
-struct StartupEntry {
-    hive: &'static str,
-    approved: &'static str,
-    name: String,
-    old: Option<Vec<u8>>,
-    off: bool,
+#[derive(Clone)]
+pub struct StartupEntry {
+    pub hive: &'static str,
+    pub approved: &'static str,
+    pub name: String,
+    pub old: Option<Vec<u8>>,
+    pub off: bool,
 }
 
 pub fn is_startup_off(bytes: &Option<Vec<u8>>) -> bool {
@@ -400,7 +443,8 @@ pub fn is_startup_off(bytes: &Option<Vec<u8>>) -> bool {
     }
 }
 
-fn startup_plan(keep: &[String]) -> Vec<StartupEntry> {
+/// Programas de las claves Run. Los de `keep` (coincidencia parcial) se omiten.
+pub fn startup_plan(keep: &[String]) -> Vec<StartupEntry> {
     let mut plan = vec![];
     for (hive, run, approved) in RUN_SOURCES {
         for name in sys::reg_names(hive, run) {
@@ -428,10 +472,48 @@ fn startup_plan(keep: &[String]) -> Vec<StartupEntry> {
     plan
 }
 
+/// Paquetes Appx instalados que coinciden con los patrones del perfil.
+pub fn find_appx(patterns: &[String]) -> Result<Vec<(String, String)>> {
+    if patterns.is_empty() {
+        return Ok(vec![]);
+    }
+    Ok(sys::appx_match(&sys::appx_list(sys::is_admin())?, patterns))
+}
+
+pub fn disable_startup(ctx: &mut Ctx, entries: &[StartupEntry]) {
+    for e in entries {
+        match sys::reg_set_bin(e.hive, e.approved, &e.name, &STARTUP_DISABLED) {
+            Ok(_) => {
+                ctx.backups.push(Backup::Startup {
+                    hive: e.hive.to_string(),
+                    path: e.approved.to_string(),
+                    name: e.name.clone(),
+                    existed: e.old.is_some(),
+                    old: e.old.clone(),
+                    label: format!("Inicio: {}", e.name),
+                });
+                say!("OK: {}", e.name);
+            }
+            Err(err) => ctx.fail(&e.name, err),
+        }
+        out::step();
+    }
+}
+
+pub fn remove_appx(ctx: &mut Ctx, found: &[(String, String)]) {
+    for (n, full) in found {
+        match sys::appx_remove(full) {
+            Ok(_) => say!("OK: {}", n),
+            Err(err) => ctx.fail(n, err),
+        }
+        out::step();
+    }
+}
+
 fn phase3(ctx: &mut Ctx) -> Result<()> {
     let keep = ctx.profile.startup.keep.clone();
     let plan = startup_plan(&keep);
-    println!(
+    say!(
         "Inicio (se conservan: {})",
         if keep.is_empty() {
             "ninguno".to_string()
@@ -440,38 +522,34 @@ fn phase3(ctx: &mut Ctx) -> Result<()> {
         }
     );
     if plan.is_empty() {
-        println!("  (no hay programas de inicio en las claves Run)");
+        say!("  (no hay programas de inicio en las claves Run)");
     }
     for e in &plan {
-        println!(
+        say!(
             "  {:<30} {}",
             e.name,
             if e.off { "ya desactivado" } else { "ACTIVO" }
         );
     }
-    let pend: Vec<&StartupEntry> = plan.iter().filter(|e| !e.off).collect();
+    let pend: Vec<StartupEntry> = plan.iter().filter(|e| !e.off).cloned().collect();
 
     let admin = sys::is_admin();
-    let mut found: Vec<(String, String)> = vec![];
-    let mut errors = vec![];
-    for pat in &ctx.profile.appx.remove {
-        match sys::appx_find(pat, admin) {
-            Ok(list) => found.extend(list),
-            Err(e) => errors.push(format!("{pat}: {e}")),
+    let found = match find_appx(&ctx.profile.appx.remove) {
+        Ok(f) => f,
+        Err(e) => {
+            ctx.fail("consultar apps", e);
+            vec![]
         }
-    }
-    println!("Apps a quitar:");
+    };
+    say!("Apps a quitar:");
     if !admin {
-        println!("  (sin administrador solo se ven las del usuario actual)");
+        say!("  (sin administrador solo se ven las del usuario actual)");
     }
-    for e in &errors {
-        ctx.fail("consultar apps", e);
-    }
-    if found.is_empty() && errors.is_empty() {
-        println!("  (ninguna instalada)");
+    if found.is_empty() {
+        say!("  (ninguna instalada)");
     }
     for (n, _) in &found {
-        println!("  {}", n);
+        say!("  {}", n);
     }
     if ctx.audit {
         return Ok(());
@@ -483,22 +561,7 @@ fn phase3(ctx: &mut Ctx) -> Result<()> {
             pend.len()
         ))
     {
-        for e in pend {
-            match sys::reg_set_bin(e.hive, e.approved, &e.name, &STARTUP_DISABLED) {
-                Ok(_) => {
-                    ctx.backups.push(Backup::Startup {
-                        hive: e.hive.to_string(),
-                        path: e.approved.to_string(),
-                        name: e.name.clone(),
-                        existed: e.old.is_some(),
-                        old: e.old.clone(),
-                        label: format!("Inicio: {}", e.name),
-                    });
-                    println!("OK: {}", e.name);
-                }
-                Err(err) => ctx.fail(&e.name, err),
-            }
-        }
+        disable_startup(ctx, &pend);
     }
     if !found.is_empty()
         && ctx.confirm(&format!(
@@ -506,12 +569,7 @@ fn phase3(ctx: &mut Ctx) -> Result<()> {
             found.len()
         ))
     {
-        for (n, full) in &found {
-            match sys::appx_remove(full) {
-                Ok(_) => println!("OK: {}", n),
-                Err(err) => ctx.fail(n, err),
-            }
-        }
+        remove_appx(ctx, &found);
     }
     Ok(())
 }
@@ -544,69 +602,142 @@ fn clean_dir(p: &Path, protect: &[PathBuf]) -> usize {
     n
 }
 
+/// Que partes de la limpieza ejecutar.
+#[derive(Clone, Copy, Debug)]
+pub struct CleanOpts {
+    pub temp: bool,
+    pub dism: bool,
+    pub trim: bool,
+}
+
+impl CleanOpts {
+    pub const ALL: CleanOpts = CleanOpts {
+        temp: true,
+        dism: true,
+        trim: true,
+    };
+
+    pub fn count(&self) -> usize {
+        self.temp as usize + self.dism as usize + self.trim as usize
+    }
+}
+
+pub fn clean_system(ctx: &mut Ctx, o: CleanOpts) {
+    if o.temp {
+        let mut dirs: Vec<PathBuf> = vec![];
+        if let Some(t) = std::env::var_os("TEMP") {
+            dirs.push(PathBuf::from(t));
+        }
+        if let Some(r) = std::env::var_os("SystemRoot") {
+            dirs.push(PathBuf::from(r).join("Temp"));
+        }
+        // Nunca borrar el propio programa ni sus respaldos (p. ej. si se ejecuta desde %TEMP%).
+        let mut protect = vec![backup_dir(), fallback_backup_dir()];
+        protect.extend(std::env::current_exe());
+        for d in dirs {
+            let n = clean_dir(&d, &protect);
+            say!("Temporales limpiados en {} ({} elementos)", d.display(), n);
+        }
+        out::step();
+    }
+    if o.dism {
+        say!("DISM StartComponentCleanup (espera, puede tardar varios minutos)...");
+        match sys::run(
+            "dism.exe",
+            &["/Online", "/Cleanup-Image", "/StartComponentCleanup"],
+        ) {
+            Ok((true, _)) => say!("DISM terminado."),
+            Ok((false, out)) => ctx.fail("DISM", out.trim()),
+            Err(e) => ctx.fail("ejecutar DISM", e),
+        }
+        out::step();
+    }
+    if o.trim {
+        match sys::trim_volumes() {
+            Ok(s) => s.lines().for_each(|l| say!("TRIM {}", l.trim())),
+            Err(e) => say!("TRIM omitido: {e}"),
+        }
+        out::step();
+    }
+}
+
 fn phase5(ctx: &mut Ctx) -> Result<()> {
-    println!("Borra temporales, ejecuta DISM StartComponentCleanup (varios minutos) y hace TRIM.");
-    println!("NO se revierte.");
+    say!("Borra temporales, ejecuta DISM StartComponentCleanup (varios minutos) y hace TRIM.");
+    say!("NO se revierte.");
     if ctx.audit {
         return Ok(());
     }
     if !ctx.confirm("Ejecutar la limpieza?") {
-        println!("Fase omitida.");
+        say!("Fase omitida.");
         return Ok(());
     }
-    let mut dirs: Vec<PathBuf> = vec![];
-    if let Some(t) = std::env::var_os("TEMP") {
-        dirs.push(PathBuf::from(t));
-    }
-    if let Some(r) = std::env::var_os("SystemRoot") {
-        dirs.push(PathBuf::from(r).join("Temp"));
-    }
-    // Nunca borrar el propio programa ni sus respaldos (p. ej. si se ejecuta desde %TEMP%).
-    let mut protect = vec![backup_dir(), fallback_backup_dir()];
-    protect.extend(std::env::current_exe());
-    for d in dirs {
-        let n = clean_dir(&d, &protect);
-        println!("Temporales limpiados en {} ({} elementos)", d.display(), n);
-    }
-    println!("DISM StartComponentCleanup (espera, puede tardar)...");
-    match sys::run(
-        "dism.exe",
-        &["/Online", "/Cleanup-Image", "/StartComponentCleanup"],
-    ) {
-        Ok((true, _)) => println!("DISM terminado."),
-        Ok((false, out)) => ctx.fail("DISM", out.trim()),
-        Err(e) => ctx.fail("ejecutar DISM", e),
-    }
-    match sys::trim_volumes() {
-        Ok(s) => s.lines().for_each(|l| println!("TRIM {}", l.trim())),
-        Err(e) => println!("TRIM omitido: {e}"),
-    }
+    clean_system(ctx, CleanOpts::ALL);
     Ok(())
 }
 
 // ---------- Fase 6: Defender ----------
 
-fn phase6(ctx: &mut Ctx) -> Result<()> {
-    let wanted = ctx.profile.defender.exclusions.clone();
-    if wanted.is_empty() {
-        println!("Sin carpetas definidas. Usa --defender-path \"D:\\Unity\" o edita [defender] en el perfil.");
-        println!("Solo excluye carpetas de confianza: dejan de escanearse.");
-        return Ok(());
-    }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DefState {
+    Done,
+    Pending,
+    Missing,
+}
+
+/// Estado de cada carpeta deseada: ya excluida, pendiente o inexistente.
+pub fn defender_status(wanted: &[String]) -> Vec<(String, DefState)> {
     let current: Vec<String> = sys::defender_exclusions()
         .unwrap_or_default()
         .into_iter()
         .map(|s| s.to_ascii_lowercase())
         .collect();
+    wanted
+        .iter()
+        .map(|p| {
+            let st = if current.contains(&p.to_ascii_lowercase()) {
+                DefState::Done
+            } else if !Path::new(p).exists() {
+                DefState::Missing
+            } else {
+                DefState::Pending
+            };
+            (p.clone(), st)
+        })
+        .collect()
+}
+
+pub fn add_defender(ctx: &mut Ctx, paths: &[String]) {
+    for p in paths {
+        match sys::defender_add(p) {
+            Ok(_) => {
+                ctx.backups.push(Backup::Defender {
+                    path: p.clone(),
+                    label: format!("Exclusion de Defender: {}", p),
+                });
+                say!("OK: {}", p);
+            }
+            Err(e) => ctx.fail(p, e),
+        }
+        out::step();
+    }
+}
+
+fn phase6(ctx: &mut Ctx) -> Result<()> {
+    let wanted = ctx.profile.defender.exclusions.clone();
+    if wanted.is_empty() {
+        say!("Sin carpetas definidas. Usa --defender-path \"D:\\Unity\" o edita [defender] en el perfil.");
+        say!("Solo excluye carpetas de confianza: dejan de escanearse.");
+        return Ok(());
+    }
     let mut todo = vec![];
-    for p in &wanted {
-        if current.contains(&p.to_ascii_lowercase()) {
-            println!("  [ OK ] ya excluida: {}", p);
-        } else if !Path::new(p).exists() {
-            println!("  [ -- ] no existe, se omite: {}", p);
-        } else {
-            println!("  [PEND] {}", p);
-            todo.push(p.clone());
+    for (p, st) in defender_status(&wanted) {
+        match st {
+            DefState::Done => say!("  [ OK ] ya excluida: {}", p),
+            DefState::Missing => say!("  [ -- ] no existe, se omite: {}", p),
+            DefState::Pending => {
+                say!("  [PEND] {}", p);
+                todo.push(p);
+            }
         }
     }
     if ctx.audit || todo.is_empty() {
@@ -616,21 +747,10 @@ fn phase6(ctx: &mut Ctx) -> Result<()> {
         "Excluir {} carpetas del escaneo de Defender?",
         todo.len()
     )) {
-        println!("Fase omitida.");
+        say!("Fase omitida.");
         return Ok(());
     }
-    for p in todo {
-        match sys::defender_add(&p) {
-            Ok(_) => {
-                ctx.backups.push(Backup::Defender {
-                    path: p.clone(),
-                    label: format!("Exclusion de Defender: {}", p),
-                });
-                println!("OK: {}", p);
-            }
-            Err(e) => ctx.fail(&p, e),
-        }
-    }
+    add_defender(ctx, &todo);
     Ok(())
 }
 
@@ -679,23 +799,32 @@ pub fn apply_wsl_memory(existing: &str, gb: u32) -> String {
     out.join("\r\n") + "\r\n"
 }
 
-fn phase7(ctx: &mut Ctx) -> Result<()> {
-    let gb = ctx.profile.wsl.memory_gb;
-    if gb == 0 {
-        println!("Sin limite definido. Usa --wsl-memory-gb 6 (base: la mitad de tu RAM) o edita [wsl] en el perfil.");
-        return Ok(());
-    }
+pub fn wsl_config_path() -> Result<PathBuf> {
     let profile_dir =
         std::env::var("USERPROFILE").map_err(|_| anyhow!("no se encontro USERPROFILE"))?;
-    let file = PathBuf::from(profile_dir).join(".wslconfig");
-    println!("Se escribira memory={}GB en {}", gb, file.display());
-    if ctx.audit {
-        return Ok(());
+    Ok(PathBuf::from(profile_dir).join(".wslconfig"))
+}
+
+/// Valor actual de `memory=` en [wsl2], si existe.
+pub fn wsl_current_memory() -> Option<String> {
+    let text = fs::read_to_string(wsl_config_path().ok()?).ok()?;
+    let mut in_wsl2 = false;
+    for l in text.trim_start_matches('\u{feff}').lines() {
+        let t = l.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            in_wsl2 = t.eq_ignore_ascii_case("[wsl2]");
+        } else if in_wsl2 {
+            let c = t.replace(' ', "");
+            if let Some(v) = c.to_ascii_lowercase().strip_prefix("memory=") {
+                return Some(v.to_uppercase());
+            }
+        }
     }
-    if !ctx.confirm("Aplicar?") {
-        println!("Fase omitida.");
-        return Ok(());
-    }
+    None
+}
+
+pub fn apply_wsl(ctx: &mut Ctx, gb: u32) -> Result<()> {
+    let file = wsl_config_path()?;
     let existed = file.exists();
     let mut bak_path: Option<String> = None;
     let mut text = String::new();
@@ -714,8 +843,223 @@ fn phase7(ctx: &mut Ctx) -> Result<()> {
         bak_path,
         label: format!("Archivo {}", file.display()),
     });
-    println!("Listo. Ejecuta 'wsl --shutdown' y reinicia Docker Desktop para que aplique.");
+    say!("memory={}GB escrito en {}", gb, file.display());
+    say!("Ejecuta 'wsl --shutdown' y reinicia Docker Desktop para que aplique.");
+    out::step();
     Ok(())
+}
+
+fn phase7(ctx: &mut Ctx) -> Result<()> {
+    let gb = ctx.profile.wsl.memory_gb;
+    if gb == 0 {
+        say!("Sin limite definido. Usa --wsl-memory-gb 6 (base: la mitad de tu RAM) o edita [wsl] en el perfil.");
+        return Ok(());
+    }
+    say!(
+        "Se escribira memory={}GB en {}",
+        gb,
+        wsl_config_path()?.display()
+    );
+    if ctx.audit {
+        return Ok(());
+    }
+    if !ctx.confirm("Aplicar?") {
+        say!("Fase omitida.");
+        return Ok(());
+    }
+    if let Err(e) = apply_wsl(ctx, gb) {
+        ctx.fail(".wslconfig", e);
+    }
+    Ok(())
+}
+
+// ---------- Escaneo y plan (para la interfaz grafica) ----------
+
+/// Estado actual de todo lo que el perfil puede cambiar.
+pub struct Scan {
+    pub admin: bool,
+    pub p2: Vec<Row>,
+    pub p4: Vec<Row>,
+    pub startup: Vec<StartupEntry>,
+    pub appx: Vec<(String, String)>,
+    pub appx_error: Option<String>,
+    pub defender: Vec<(String, DefState)>,
+    pub wsl_memory: Option<String>,
+}
+
+pub fn scan(p: &Profile, extra_defender: &[String]) -> Scan {
+    let (appx, appx_error) = match find_appx(&p.appx.remove) {
+        Ok(a) => (a, None),
+        Err(e) => (vec![], Some(e.to_string())),
+    };
+    let mut wanted = p.defender.exclusions.clone();
+    for e in extra_defender {
+        if !wanted.iter().any(|w| w.eq_ignore_ascii_case(e)) {
+            wanted.push(e.clone());
+        }
+    }
+    Scan {
+        admin: sys::is_admin(),
+        p2: collect_rows(p, 2),
+        p4: collect_rows(p, 4),
+        startup: startup_plan(&p.startup.keep),
+        appx,
+        appx_error,
+        defender: defender_status(&wanted),
+        wsl_memory: wsl_current_memory(),
+    }
+}
+
+/// Lo que el usuario eligio hacer.
+#[derive(Default, Clone)]
+pub struct Plan {
+    pub restore_point: bool,
+    pub rows2: Vec<Row>,
+    pub startup: Vec<StartupEntry>,
+    pub rows4: Vec<Row>,
+    pub appx: Vec<(String, String)>,
+    pub defender: Vec<String>,
+    pub wsl_gb: Option<u32>,
+    pub clean: Option<CleanOpts>,
+}
+
+impl Plan {
+    /// Elementos que mueven la barra de progreso.
+    pub fn steps(&self) -> usize {
+        self.restore_point as usize
+            + self.rows2.len()
+            + self.startup.len()
+            + self.rows4.len()
+            + self.appx.len()
+            + self.defender.len()
+            + self.wsl_gb.is_some() as usize
+            + self.clean.map(|c| c.count()).unwrap_or(0)
+    }
+
+    /// Cambios que NO se pueden deshacer con un respaldo.
+    pub fn irreversible(&self) -> usize {
+        self.appx.len() + self.clean.map(|c| c.count()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.steps() == 0
+    }
+
+    pub fn needs_admin(&self) -> bool {
+        let rows = |r: &[Row]| {
+            r.iter().any(|r| match &r.item {
+                Item::Reg(i, _) => key_needs_admin(&i.hive, &i.path),
+                _ => true,
+            })
+        };
+        self.restore_point
+            || rows(&self.rows2)
+            || rows(&self.rows4)
+            || self
+                .startup
+                .iter()
+                .any(|e| key_needs_admin(e.hive, e.approved))
+            || !self.appx.is_empty()
+            || !self.defender.is_empty()
+            || self.clean.is_some()
+    }
+}
+
+/// Ejecuta el plan en orden, guardando un respaldo por fase.
+pub fn run_plan(ctx: &mut Ctx, plan: &Plan) {
+    if plan.restore_point {
+        say!("\n===== Punto de restauracion =====");
+        create_restore_point(ctx);
+    }
+    if !plan.rows2.is_empty() {
+        say!("\n===== Privacidad, servicios y tareas =====");
+        apply_rows(ctx, &plan.rows2);
+        ctx.save_backup("fase2");
+    }
+    if !plan.startup.is_empty() {
+        say!("\n===== Programas de inicio =====");
+        disable_startup(ctx, &plan.startup);
+        ctx.save_backup("fase3");
+    }
+    if !plan.rows4.is_empty() {
+        say!("\n===== Interfaz y rendimiento =====");
+        apply_rows(ctx, &plan.rows4);
+        ctx.save_backup("fase4");
+    }
+    if !plan.defender.is_empty() {
+        say!("\n===== Exclusiones de Defender =====");
+        add_defender(ctx, &plan.defender);
+        ctx.save_backup("fase6");
+    }
+    if let Some(gb) = plan.wsl_gb {
+        say!("\n===== Limite de RAM para WSL2 =====");
+        if let Err(e) = apply_wsl(ctx, gb) {
+            ctx.fail(".wslconfig", e);
+        }
+        ctx.save_backup("fase7");
+    }
+    if !plan.appx.is_empty() {
+        say!("\n===== Apps de Microsoft =====");
+        remove_appx(ctx, &plan.appx);
+    }
+    if let Some(c) = plan.clean {
+        say!("\n===== Limpieza =====");
+        clean_system(ctx, c);
+    }
+}
+
+// ---------- Respaldos existentes ----------
+
+pub struct BackupInfo {
+    pub path: PathBuf,
+    pub tag: String,
+    pub stamp: u64,
+    pub labels: Vec<String>,
+    pub needs_admin: bool,
+}
+
+/// Respaldos guardados, del mas reciente al mas antiguo.
+pub fn list_backups() -> Vec<BackupInfo> {
+    let mut v = vec![];
+    for dir in [backup_dir(), fallback_backup_dir()] {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let path = e.path();
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string());
+            let Some(name) = name else { continue };
+            let Some(stem) = name
+                .strip_prefix("backup_")
+                .and_then(|n| n.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            let mut parts = stem.split('_');
+            let tag = parts.next().unwrap_or("").to_string();
+            let stamp = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let Some(entries) = path.to_str().and_then(|p| read_backup(p).ok()) else {
+                continue;
+            };
+            v.push(BackupInfo {
+                tag,
+                stamp,
+                labels: entries.iter().map(|b| b.label().to_string()).collect(),
+                needs_admin: backup_needs_admin(&entries),
+                path,
+            });
+        }
+    }
+    v.sort_by_key(|b| std::cmp::Reverse(b.stamp));
+    v
+}
+
+pub fn elapsed_since(stamp: u64) -> String {
+    let d = now_secs().saturating_sub(stamp);
+    match d {
+        0..=59 => "hace un momento".into(),
+        60..=3599 => format!("hace {} min", d / 60),
+        3600..=86399 => format!("hace {} h", d / 3600),
+        _ => format!("hace {} dias", d / 86400),
+    }
 }
 
 // ---------- Ejecucion de fases ----------
@@ -726,7 +1070,7 @@ pub fn run_phase(ctx: &mut Ctx, n: u8) -> Result<()> {
         .find(|p| p.0 == n)
         .map(|p| p.1)
         .ok_or_else(|| anyhow!("fase invalida: {n} (usa 1 a 7)"))?;
-    println!("\n===== FASE {}: {} =====", n, name);
+    say!("\n===== FASE {}: {} =====", n, name);
     match n {
         1 => phase1(ctx)?,
         2 | 4 => items_phase(ctx, n)?,
@@ -826,17 +1170,17 @@ pub fn revert(file: &str) -> Result<()> {
             },
         };
         match res {
-            Ok(_) => println!("Revertido: {}", b.label()),
+            Ok(_) => say!("Revertido: {}", b.label()),
             Err(e) => {
                 failed += 1;
-                println!("FALLO al revertir {}: {}", b.label(), e);
+                say!("FALLO al revertir {}: {}", b.label(), e);
             }
         }
     }
     if failed > 0 {
         return Err(anyhow!("{failed} cambios no se pudieron revertir"));
     }
-    println!("Listo. Reinicia para que todo vuelva a su estado.");
+    say!("Listo. Reinicia para que todo vuelva a su estado.");
     Ok(())
 }
 
@@ -1044,5 +1388,118 @@ value = "0"
             .delete_subkey_all(&key)
             .unwrap();
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Lo mismo que hace el boton "Aplicar": ejecuta un plan, cuenta los pasos y se puede revertir.
+    #[cfg(windows)]
+    #[test]
+    fn run_plan_applies_counts_steps_and_reverts() {
+        use std::sync::mpsc;
+        let key = format!(r"Software\winlite-test-plan-{}", std::process::id());
+        let row = |name: &str, desc: &str, cur: Option<RegValue>| {
+            let item = RegItem {
+                phase: 4,
+                desc: desc.into(),
+                hive: "HKCU".into(),
+                path: key.clone(),
+                name: name.into(),
+                value: RegValue::Dword(1),
+            };
+            Row {
+                st: St::Pending,
+                cur: "x".into(),
+                desc: desc.into(),
+                item: Item::Reg(item, cur),
+            }
+        };
+        sys::reg_set("HKCU", &key, "Viejo", &RegValue::Dword(9)).unwrap();
+        let app = format!("app-{}", std::process::id());
+        let startup_key: &'static str = Box::leak(format!("{key}\\Approved").into_boxed_str());
+        let plan = Plan {
+            rows4: vec![
+                row("Viejo", "existente", Some(RegValue::Dword(9))),
+                row("Nuevo", "nuevo", None),
+            ],
+            startup: vec![StartupEntry {
+                hive: "HKCU",
+                approved: startup_key,
+                name: app.clone(),
+                old: None,
+                off: false,
+            }],
+            ..Plan::default()
+        };
+        assert!(!plan.needs_admin());
+        assert_eq!((plan.steps(), plan.irreversible()), (3, 0));
+
+        let (tx, rx) = mpsc::channel();
+        crate::out::set_sink(Some(tx));
+        let mut ctx = Ctx::new(crate::profile::load(None).unwrap(), false, true);
+        run_plan(&mut ctx, &plan);
+        crate::out::set_sink(None);
+        let events: Vec<_> = rx.try_iter().collect();
+        let steps = events
+            .iter()
+            .filter(|e| matches!(e, crate::out::Event::Step))
+            .count();
+        assert_eq!(
+            steps,
+            plan.steps(),
+            "la barra de progreso debe llegar justo al 100 %"
+        );
+        assert_eq!(ctx.failures, 0);
+        assert_eq!(
+            sys::reg_get("HKCU", &key, "Viejo"),
+            Some(RegValue::Dword(1))
+        );
+        assert_eq!(
+            sys::reg_get("HKCU", &key, "Nuevo"),
+            Some(RegValue::Dword(1))
+        );
+        assert_eq!(
+            sys::reg_get_bin("HKCU", startup_key, &app),
+            Some(STARTUP_DISABLED.to_vec())
+        );
+
+        // Hay un respaldo por fase y revertirlos todo deja la clave como estaba.
+        let found: Vec<_> = list_backups()
+            .into_iter()
+            .filter(|b| {
+                b.labels
+                    .iter()
+                    .any(|l| l.contains(&key) || l.contains(&app))
+            })
+            .collect();
+        assert_eq!(found.len(), 2, "respaldos de las fases 3 y 4");
+        for b in &found {
+            assert!(!b.needs_admin);
+            revert(b.path.to_str().unwrap()).unwrap();
+            fs::remove_file(&b.path).unwrap();
+        }
+        assert_eq!(
+            sys::reg_get("HKCU", &key, "Viejo"),
+            Some(RegValue::Dword(9))
+        );
+        assert_eq!(sys::reg_get("HKCU", &key, "Nuevo"), None);
+        assert_eq!(sys::reg_get_bin("HKCU", startup_key, &app), None);
+        winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .delete_subkey_all(&key)
+            .unwrap();
+    }
+
+    /// Solo lectura: el escaneo del sistema real no falla y es coherente con el perfil.
+    #[cfg(windows)]
+    #[test]
+    fn scan_reads_the_real_system() {
+        let p = crate::profile::load(None).unwrap();
+        let s = scan(&p, &[]);
+        assert_eq!(
+            s.p2.len(),
+            p.reg.iter().filter(|r| r.phase == 2).count()
+                + p.service.iter().filter(|r| r.phase == 2).count()
+                + p.task.iter().filter(|r| r.phase == 2).count()
+        );
+        assert_eq!(s.p4.len(), p.reg.iter().filter(|r| r.phase == 4).count());
+        assert!(s.appx_error.is_none() || !s.admin);
     }
 }
