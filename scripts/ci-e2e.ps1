@@ -21,7 +21,7 @@ function Invoke-Winlite {
 }
 
 function Get-Snapshot {
-    $lines = @((Invoke-Winlite audit --phase 2,3,4) -split "`r?`n" | Where-Object { $_ -notmatch '^\s*$' })
+    $lines = @((Invoke-Winlite audit --phase '2,3,4') -split "`r?`n" | Where-Object { $_ -notmatch '^\s*$' })
     $lines += Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue |
         Where-Object { $_.PSChildName -in 'DiagTrack','dmwappushservice','WerSvc','MapsBroker','lfsvc','RetailDemo','RemoteRegistry','Fax' } |
         ForEach-Object { '{0} start={1} delayed={2}' -f $_.PSChildName, $_.GetValue('Start'), $_.GetValue('DelayedAutostart') }
@@ -36,9 +36,9 @@ $before = Get-Snapshot
 $backups = Join-Path (Split-Path $Exe) 'backups'
 Remove-Item -Recurse -Force $backups -ErrorAction SilentlyContinue
 
-Invoke-Winlite apply --phase 2,3,4,6,7 --yes --defender-path $excl --wsl-memory-gb 4 | Out-Null
+Invoke-Winlite apply --phase '2,3,4,6,7' --yes --defender-path $excl --wsl-memory-gb 4 | Out-Null
 
-$after = Invoke-Winlite audit --phase 2,4
+$after = Invoke-Winlite audit --phase '2,4'
 if ($after -match '\[PEND\]') { throw 'Quedaron cambios pendientes despues de aplicar.' }
 if (@((Get-MpPreference).ExclusionPath) -notcontains $excl) { throw 'No se agrego la exclusion de Defender.' }
 if ((Get-Content $wsl -Raw) -notmatch 'memory=4GB') { throw 'No se escribio .wslconfig.' }
