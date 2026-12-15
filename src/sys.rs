@@ -2,10 +2,25 @@
 //! Solo funciona de verdad en Windows; en otros sistemas hay stubs para poder compilar y probar la logica.
 use crate::profile::RegValue;
 use anyhow::{anyhow, Result};
+use std::path::PathBuf;
 use std::process::Command;
 
 fn q(s: &str) -> String {
     s.replace('\'', "''")
+}
+
+/// Ruta completa de una herramienta de Windows. Se usa en vez del nombre suelto para que un
+/// archivo con el mismo nombre junto al .exe (p. ej. en Descargas) nunca se ejecute como administrador.
+fn system_tool(name: &str) -> PathBuf {
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        return PathBuf::from(name);
+    };
+    let sys32 = PathBuf::from(root).join("System32");
+    if name.eq_ignore_ascii_case("powershell.exe") {
+        sys32.join(r"WindowsPowerShell\v1.0").join(name)
+    } else {
+        sys32.join(name)
+    }
 }
 
 /// Ejecuta un script de PowerShell y devuelve su salida estandar (UTF-8).
@@ -14,7 +29,9 @@ pub fn ps(script: &str) -> Result<String> {
         "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; {}",
         script
     );
-    let out = Command::new("powershell")
+    // PSModulePath heredado de PowerShell 7 impide cargar modulos en Windows PowerShell.
+    let out = Command::new(system_tool("powershell.exe"))
+        .env_remove("PSModulePath")
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -35,7 +52,7 @@ pub fn ps(script: &str) -> Result<String> {
 
 /// Ejecuta un programa y devuelve (exito, stdout).
 pub fn run(cmd: &str, args: &[&str]) -> Result<(bool, String)> {
-    let out = Command::new(cmd)
+    let out = Command::new(system_tool(cmd))
         .args(args)
         .output()
         .map_err(|e| anyhow!("{cmd}: {e}"))?;
@@ -64,20 +81,25 @@ mod imp {
 
     pub fn is_admin() -> bool {
         // fltmc solo funciona con privilegios de administrador.
-        Command::new("fltmc")
+        Command::new(system_tool("fltmc.exe"))
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false)
     }
 
     pub fn reg_get(hive: &str, path: &str, name: &str) -> Option<RegValue> {
-        let k = root(hive).ok()?.open_subkey_with_flags(path, KEY_READ).ok()?;
+        let k = root(hive)
+            .ok()?
+            .open_subkey_with_flags(path, KEY_READ)
+            .ok()?;
         let raw = k.get_raw_value(name).ok()?;
         match raw.vtype {
             RegType::REG_DWORD => {
                 let b = &raw.bytes;
                 if b.len() >= 4 {
-                    Some(RegValue::Dword(u32::from_le_bytes([b[0], b[1], b[2], b[3]])))
+                    Some(RegValue::Dword(u32::from_le_bytes([
+                        b[0], b[1], b[2], b[3],
+                    ])))
                 } else {
                     None
                 }
@@ -120,7 +142,10 @@ mod imp {
     }
 
     pub fn reg_get_bin(hive: &str, path: &str, name: &str) -> Option<Vec<u8>> {
-        let k = root(hive).ok()?.open_subkey_with_flags(path, KEY_READ).ok()?;
+        let k = root(hive)
+            .ok()?
+            .open_subkey_with_flags(path, KEY_READ)
+            .ok()?;
         let raw = k.get_raw_value(name).ok()?;
         Some(raw.bytes.to_vec())
     }
@@ -181,10 +206,17 @@ pub fn service_start(name: &str) -> Option<u32> {
     }
 }
 
-pub fn service_set_start(name: &str, start: u32) -> Result<()> {
+/// true si el servicio es "Automatico (inicio retrasado)".
+pub fn service_delayed(name: &str) -> bool {
+    let path = format!(r"SYSTEM\CurrentControlSet\Services\{}", name);
+    reg_get("HKLM", &path, "DelayedAutostart") == Some(RegValue::Dword(1))
+}
+
+pub fn service_set_start(name: &str, start: u32, delayed: bool) -> Result<()> {
     let mode = match start {
         0 => "boot",
         1 => "system",
+        2 if delayed => "delayed-auto",
         2 => "auto",
         3 => "demand",
         4 => "disabled",
@@ -200,7 +232,7 @@ pub fn service_set_start(name: &str, start: u32) -> Result<()> {
 
 pub fn service_disable(name: &str) -> Result<()> {
     let _ = run("sc.exe", &["stop", name]);
-    service_set_start(name, 4)
+    service_set_start(name, 4, false)
 }
 
 // ---------- Tareas programadas ----------
@@ -234,19 +266,22 @@ pub fn task_set(path: &str, name: &str, enable: bool) -> Result<()> {
 // ---------- Apps Appx ----------
 
 /// Devuelve (nombre, nombre completo) de los paquetes que coinciden con el patron.
-pub fn appx_find(pattern: &str) -> Vec<(String, String)> {
+/// `all_users` requiere administrador; sin el solo se ven los del usuario actual.
+pub fn appx_find(pattern: &str, all_users: bool) -> Result<Vec<(String, String)>> {
+    let scope = if all_users { "-AllUsers " } else { "" };
     let out = ps(&format!(
-        "Get-AppxPackage -AllUsers -Name '{}' | ForEach-Object {{ $_.Name + '|' + $_.PackageFullName }}",
+        "Get-AppxPackage {}-Name '{}' -ErrorAction Stop | ForEach-Object {{ $_.Name + '|' + $_.PackageFullName }}",
+        scope,
         q(pattern)
-    ))
-    .unwrap_or_default();
-    out.lines()
+    ))?;
+    Ok(out
+        .lines()
         .filter_map(|l| {
             let l = l.trim();
             let (a, b) = l.split_once('|')?;
             Some((a.to_string(), b.to_string()))
         })
-        .collect()
+        .collect())
 }
 
 pub fn appx_remove(full_name: &str) -> Result<()> {
@@ -269,12 +304,18 @@ pub fn defender_exclusions() -> Result<Vec<String>> {
 }
 
 pub fn defender_add(path: &str) -> Result<()> {
-    ps(&format!("Add-MpPreference -ExclusionPath '{}' -ErrorAction Stop", q(path)))?;
+    ps(&format!(
+        "Add-MpPreference -ExclusionPath '{}' -ErrorAction Stop",
+        q(path)
+    ))?;
     Ok(())
 }
 
 pub fn defender_remove(path: &str) -> Result<()> {
-    ps(&format!("Remove-MpPreference -ExclusionPath '{}' -ErrorAction Stop", q(path)))?;
+    ps(&format!(
+        "Remove-MpPreference -ExclusionPath '{}' -ErrorAction Stop",
+        q(path)
+    ))?;
     Ok(())
 }
 
@@ -299,19 +340,40 @@ pub fn trim_volumes() -> Result<String> {
         catch { 'OMITIDO:' + $_.DriveLetter + ':' + $_.Exception.Message } }")
 }
 
+/// Entrecomilla un argumento segun las reglas de Windows (CommandLineToArgvW).
+pub fn quote_arg(a: &str) -> String {
+    if !a.is_empty() && !a.contains([' ', '\t', '"']) {
+        return a.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for c in a.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(slashes * 2 + 1));
+                out.push('"');
+                slashes = 0;
+            }
+            _ => {
+                out.push_str(&"\\".repeat(slashes));
+                out.push(c);
+                slashes = 0;
+            }
+        }
+    }
+    out.push_str(&"\\".repeat(slashes * 2));
+    out.push('"');
+    out
+}
+
 /// Relanza este programa con permisos de administrador (aparece el aviso UAC).
 pub fn relaunch_elevated(args: &[String]) -> Result<()> {
     let exe = std::env::current_exe()?;
     let exe = exe.to_string_lossy().to_string();
     let arglist = args
         .iter()
-        .map(|a| {
-            if a.contains(' ') {
-                format!("\"{}\"", a)
-            } else {
-                a.clone()
-            }
-        })
+        .map(|a| quote_arg(a))
         .collect::<Vec<_>>()
         .join(" ");
     let script = if arglist.is_empty() {
@@ -325,4 +387,37 @@ pub fn relaunch_elevated(args: &[String]) -> Result<()> {
     };
     ps(&script)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoting_follows_windows_rules() {
+        assert_eq!(quote_arg("apply"), "apply");
+        assert_eq!(quote_arg(r"D:\Unity"), r"D:\Unity");
+        assert_eq!(quote_arg(r"D:\My Games\"), r#""D:\My Games\\""#);
+        assert_eq!(quote_arg(r#"a"b"#), r#""a\"b""#);
+        assert_eq!(quote_arg(""), r#""""#);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn system_tools_resolve_and_run() {
+        for t in ["powershell.exe", "sc.exe", "fltmc.exe", "dism.exe"] {
+            assert!(system_tool(t).is_file(), "{t}");
+        }
+        assert_eq!(ps("'hola'").unwrap().trim(), "hola");
+    }
+
+    /// Solo lectura: las consultas reales que usan las fases.
+    #[cfg(windows)]
+    #[test]
+    fn read_only_queries_work() {
+        assert!(service_start("EventLog").is_some());
+        assert!(service_start("winlite-no-existe").is_none());
+        assert!(task_state(r"\winlite\", "no-existe").is_none());
+        assert!(appx_find("winlite.no.existe", false).unwrap().is_empty());
+    }
 }

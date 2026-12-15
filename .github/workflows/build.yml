@@ -16,17 +16,52 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - name: Formato y lint
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
       - name: Pruebas
         run: cargo test --release
       - name: Compilar
         run: cargo build --release
+      - name: Prueba completa (aplicar y revertir)
+        shell: powershell
+        run: .\scripts\ci-e2e.ps1 -Exe target\release\winlite.exe
+      - name: Empaquetar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist/winlite | Out-Null
+          Copy-Item target/release/winlite.exe dist/
+          Copy-Item target/release/winlite.exe, README.md dist/winlite/
+          Copy-Item profiles dist/winlite/ -Recurse
+          Compress-Archive dist/winlite/* dist/winlite-portable-x64.zip
+          Get-FileHash dist/winlite.exe, dist/winlite-portable-x64.zip |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: winlite-windows-x64
-          path: target/release/winlite.exe
+          path: |
+            dist/winlite.exe
+            dist/winlite-portable-x64.zip
+            dist/SHA256SUMS.txt
       - name: Publicar en Releases
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: target/release/winlite.exe
+          fail_on_unmatched_files: true
+          files: |
+            dist/winlite.exe
+            dist/winlite-portable-x64.zip
+            dist/SHA256SUMS.txt
+          body: |
+            Portable para Windows 10/11 de 64 bits. No necesita instalacion ni runtimes.
+
+            **Uso:** descarga `winlite.exe` y haz doble clic. Muestra el estado y pregunta antes de aplicar.
+
+            - `winlite-portable-x64.zip`: el programa, el README y los perfiles para editar.
+            - El ejecutable no esta firmado: si aparece SmartScreen, "Mas informacion" y "Ejecutar de todas formas".
+            - Cada fase guarda un respaldo en `backups\`. Quitar apps y la limpieza de disco no se revierten.

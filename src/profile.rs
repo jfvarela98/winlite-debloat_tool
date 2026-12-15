@@ -112,20 +112,35 @@ fn validate(p: &Profile) -> Result<()> {
             return Err(anyhow!("hive no soportado '{}' en '{}'", r.hive, r.desc));
         }
         if r.phase != 2 && r.phase != 4 {
-            return Err(anyhow!("la fase {} no admite entradas reg ('{}')", r.phase, r.desc));
+            return Err(anyhow!(
+                "la fase {} no admite entradas reg ('{}')",
+                r.phase,
+                r.desc
+            ));
         }
     }
     for s in &p.service {
         if s.phase != 2 && s.phase != 4 {
-            return Err(anyhow!("la fase {} no admite servicios ('{}')", s.phase, s.desc));
+            return Err(anyhow!(
+                "la fase {} no admite servicios ('{}')",
+                s.phase,
+                s.desc
+            ));
         }
     }
     for t in &p.task {
         if t.phase != 2 && t.phase != 4 {
-            return Err(anyhow!("la fase {} no admite tareas ('{}')", t.phase, t.desc));
+            return Err(anyhow!(
+                "la fase {} no admite tareas ('{}')",
+                t.phase,
+                t.desc
+            ));
         }
         if !t.path.starts_with('\\') || !t.path.ends_with('\\') {
-            return Err(anyhow!("la ruta de tarea debe empezar y terminar con \\: '{}'", t.path));
+            return Err(anyhow!(
+                "la ruta de tarea debe empezar y terminar con \\: '{}'",
+                t.path
+            ));
         }
     }
     Ok(())

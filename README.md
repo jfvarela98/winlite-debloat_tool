@@ -8,7 +8,8 @@ Pensado para dejar rápido un Windows recién instalado como el de mi Acer Nitro
 ## En un PC nuevo (pocos clics)
 
 1. Instala Windows y actualiza.
-2. Descarga `winlite.exe` desde la página de **Releases** de este repositorio (o el artefacto del último workflow en **Actions**).
+2. Descarga `winlite.exe` desde la página de **Releases** de este repositorio. Es portable: no se instala ni necesita nada más (Windows 10/11 de 64 bits). `winlite-portable-x64.zip` añade este README y los perfiles.
+   No está firmado: si aparece SmartScreen, pulsa *Más información* → *Ejecutar de todas formas*.
 3. Doble clic en `winlite.exe`:
    - muestra el estado actual (qué ya está aplicado y qué falta),
    - te pregunta si aplicar las fases 1 a 4,
@@ -43,7 +44,9 @@ winlite apply --phase 7 --wsl-memory-gb 6
 winlite revert .\backups\backup_fase2_XXXXXXXXXX.json
 ```
 
-Los respaldos se guardan en una carpeta `backups` junto al `.exe`. Tras la fase 7 ejecuta `wsl --shutdown`.
+Los respaldos se guardan en una carpeta `backups` junto al `.exe` (si no se puede escribir ahí, en `%LOCALAPPDATA%\winlite\backups`).
+
+Al pedir permisos de administrador, usa **tu propia cuenta**: si escribes las credenciales de otra, los ajustes por usuario se aplican a esa cuenta. Sin administrador, `audit` puede no ver todas las apps, tareas o exclusiones. Tras la fase 7 ejecuta `wsl --shutdown`.
 
 ## Perfiles
 
@@ -74,4 +77,4 @@ cargo test
 cargo build --release
 ```
 
-La lógica de fases, perfiles y respaldos se prueba en cualquier sistema. El acceso al registro, servicios y tareas solo funciona en Windows; el workflow de GitHub Actions compila y prueba en `windows-latest` y publica el `.exe` al crear una etiqueta `v*`.
+`cargo test` incluye pruebas que aplican y revierten valores en claves desechables de `HKCU`. `scripts/ci-e2e.ps1` aplica y revierte las fases 2, 3, 4, 6 y 7 con administrador y solo se ejecuta en GitHub Actions. La lógica de fases, perfiles y respaldos se prueba en cualquier sistema. El acceso al registro, servicios y tareas solo funciona en Windows; el workflow de GitHub Actions compila y prueba en `windows-latest` y publica el `.exe` al crear una etiqueta `v*`.

@@ -1,6 +1,6 @@
 [package]
 name = "winlite"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Auditoria y debloat reversible de Windows 11 con perfiles TOML"
 license = "MIT"

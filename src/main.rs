@@ -20,6 +20,10 @@ struct Cli {
     #[arg(long, global = true)]
     profile: Option<String>,
 
+    /// (interno) carpeta de trabajo al relanzar como administrador
+    #[arg(long, global = true, hide = true)]
+    cwd: Option<String>,
+
     /// (interno) espera Enter al terminar
     #[arg(long, global = true, hide = true)]
     pause: bool,
@@ -76,6 +80,11 @@ fn relaunch_if_needed(extra_args: Option<Vec<String>>) -> Result<bool> {
     if !args.iter().any(|a| a == "--pause") {
         args.push("--pause".to_string());
     }
+    // El proceso elevado arranca en System32: sin esto fallan las rutas relativas.
+    if let Ok(dir) = std::env::current_dir() {
+        args.push("--cwd".to_string());
+        args.push(dir.to_string_lossy().to_string());
+    }
     println!("Se necesitan permisos de administrador. Acepta el aviso de Windows (UAC)...");
     sys::relaunch_elevated(&args)?;
     Ok(true)
@@ -90,13 +99,32 @@ fn parse_phases(list: Vec<u8>, all: bool, default_all: bool) -> Result<Vec<u8>> 
     if v.is_empty() {
         return Err(anyhow!("indica las fases con --phase 1,2,3 o usa --all"));
     }
+    if let Some(n) = v.iter().find(|n| !(1..=7).contains(*n)) {
+        return Err(anyhow!("fase invalida: {n} (usa 1 a 7)"));
+    }
     v.sort_unstable();
     v.dedup();
     Ok(v)
 }
 
+fn finish(ctx: &engine::Ctx) -> Result<()> {
+    if ctx.failures > 0 {
+        return Err(anyhow!(
+            "terminado con {} fallos (revisa las lineas FALLO)",
+            ctx.failures
+        ));
+    }
+    println!("\nTerminado. Reinicia para que todos los cambios surtan efecto.");
+    Ok(())
+}
+
 fn interactive(profile: profile::Profile, profile_arg: &Option<String>) -> Result<()> {
-    println!("winlite {} - perfil: {} - {}", env!("CARGO_PKG_VERSION"), profile.name, profile.description);
+    println!(
+        "winlite {} - perfil: {} - {}",
+        env!("CARGO_PKG_VERSION"),
+        profile.name,
+        profile.description
+    );
     println!("Revisando el estado actual (no se cambia nada todavia)...");
     let mut ctx = engine::Ctx::new(profile, true, false);
     for n in [2u8, 3, 4] {
@@ -128,23 +156,20 @@ fn interactive(profile: profile::Profile, profile_arg: &Option<String>) -> Resul
         for n in [1u8, 2, 3, 4] {
             engine::run_phase(&mut ctx, n)?;
         }
-        println!("\nTerminado. Reinicia para que todos los cambios surtan efecto.");
+        finish(&ctx)?;
     }
     println!("\nFases avanzadas: winlite apply --phase 5 | 6 --defender-path \"D:\\Unity\" | 7 --wsl-memory-gb 6");
     Ok(())
 }
 
-fn main() -> Result<()> {
-    let cli = Cli::parse();
+fn run(cli: Cli) -> Result<()> {
+    if let Some(dir) = &cli.cwd {
+        std::env::set_current_dir(dir)?;
+    }
     let mut prof = profile::load(cli.profile.as_deref())?;
-    let pause_at_end = cli.pause;
 
-    let result: Result<()> = match cli.cmd {
-        None => {
-            let r = interactive(prof, &cli.profile);
-            pause();
-            return r;
-        }
+    match cli.cmd {
+        None => interactive(prof, &cli.profile),
         Some(Cmd::Phases) => {
             for (n, name) in profile::PHASES {
                 println!("  {}  {}", n, name);
@@ -153,8 +178,13 @@ fn main() -> Result<()> {
         }
         Some(Cmd::Audit { phase }) => {
             let phases = parse_phases(phase, false, true)?;
+            if !sys::is_admin() {
+                println!("Aviso: sin administrador, apps, tareas y exclusiones pueden verse incompletas.");
+            }
             let mut ctx = engine::Ctx::new(prof, true, false);
-            phases.iter().try_for_each(|n| engine::run_phase(&mut ctx, *n))
+            phases
+                .iter()
+                .try_for_each(|n| engine::run_phase(&mut ctx, *n))
         }
         Some(Cmd::Apply {
             phase,
@@ -164,7 +194,7 @@ fn main() -> Result<()> {
             wsl_memory_gb,
         }) => {
             let phases = parse_phases(phase, all, false)?;
-            if relaunch_if_needed(None)? {
+            if engine::apply_needs_admin(&prof, &phases) && relaunch_if_needed(None)? {
                 return Ok(());
             }
             prof.defender.exclusions.extend(defender_path);
@@ -172,21 +202,34 @@ fn main() -> Result<()> {
                 prof.wsl.memory_gb = g;
             }
             let mut ctx = engine::Ctx::new(prof, false, yes);
-            let r = phases.iter().try_for_each(|n| engine::run_phase(&mut ctx, *n));
-            if r.is_ok() {
-                println!("\nTerminado. Reinicia para que todos los cambios surtan efecto.");
-            }
-            r
+            phases
+                .iter()
+                .try_for_each(|n| engine::run_phase(&mut ctx, *n))?;
+            finish(&ctx)
         }
         Some(Cmd::Revert { file }) => {
-            if relaunch_if_needed(None)? {
+            // Comprobar el archivo antes de pedir permisos.
+            let entries = engine::read_backup(&file)?;
+            if engine::backup_needs_admin(&entries) && relaunch_if_needed(None)? {
                 return Ok(());
             }
             engine::revert(&file)
         }
-    };
-    if pause_at_end {
+    }
+}
+
+fn main() {
+    let cli = Cli::parse();
+    // Doble clic (sin subcomando) o proceso elevado: la ventana no debe cerrarse sola.
+    let wait = cli.pause || cli.cmd.is_none();
+    let result = run(cli);
+    if let Err(e) = &result {
+        eprintln!("\nERROR: {e:#}");
+    }
+    if wait {
         pause();
     }
-    result
+    if result.is_err() {
+        std::process::exit(1);
+    }
 }
