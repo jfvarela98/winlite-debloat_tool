@@ -223,11 +223,15 @@ pub fn service_set_start(name: &str, start: u32, delayed: bool) -> Result<()> {
         n => return Err(anyhow!("tipo de inicio invalido: {n}")),
     };
     let (ok, out) = run("sc.exe", &["config", name, "start=", mode])?;
-    if ok {
-        Ok(())
-    } else {
-        Err(anyhow!("sc config fallo: {}", out.trim()))
+    if !ok {
+        return Err(anyhow!("sc config fallo: {}", out.trim()));
     }
+    // Algunos servicios manuales tambien llevan la marca de inicio retrasado y sc no la repone.
+    if delayed && start != 2 {
+        let path = format!(r"SYSTEM\CurrentControlSet\Services\{}", name);
+        reg_set("HKLM", &path, "DelayedAutostart", &RegValue::Dword(1))?;
+    }
+    Ok(())
 }
 
 pub fn service_disable(name: &str) -> Result<()> {
