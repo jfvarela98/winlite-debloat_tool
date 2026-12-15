@@ -50,8 +50,12 @@ fn apply_theme(ctx: &egui::Context) {
     v.widgets.inactive.weak_bg_fill = Color32::from_rgb(33, 40, 51);
     v.widgets.hovered.bg_fill = Color32::from_rgb(44, 53, 66);
     v.widgets.hovered.weak_bg_fill = Color32::from_rgb(44, 53, 66);
-    ctx.set_visuals(v);
-    ctx.global_style_mut(|s| {
+    // Siempre oscuro, aunque Windows use el modo claro: si no, los botones y textos
+    // tomarian los colores del tema claro sobre mis fondos oscuros.
+    ctx.set_theme(egui::ThemePreference::Dark);
+    ctx.set_visuals_of(egui::Theme::Dark, v.clone());
+    ctx.set_visuals_of(egui::Theme::Light, v);
+    ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = Vec2::new(10.0, 8.0);
         s.spacing.button_padding = Vec2::new(14.0, 7.0);
         s.spacing.interact_size.y = 26.0;
