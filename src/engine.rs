@@ -367,11 +367,28 @@ fn apply_row(ctx: &mut Ctx, r: &Row) -> Result<()> {
     Ok(())
 }
 
+/// Algunas claves de directivas de HKLM las protege Windows y rechazan la escritura
+/// incluso a un administrador (p. ej. Widgets en Windows 11 LTSC). No es un fallo de
+/// winlite ni algo que el usuario pueda arreglar: se avisa y se sigue.
+fn protected_by_windows(r: &Row, err: &str) -> bool {
+    match &r.item {
+        Item::Reg(i, _) => {
+            i.hive.eq_ignore_ascii_case("HKLM")
+                && i.path.to_ascii_lowercase().contains("\\policies\\")
+                && err.contains("os error 5")
+        }
+        _ => false,
+    }
+}
+
 /// Aplica las filas indicadas, una a una, registrando exito o fallo de cada una.
 pub fn apply_rows(ctx: &mut Ctx, rows: &[Row]) {
     for r in rows {
         match apply_row(ctx, r) {
             Ok(_) => say!("OK: {}", r.desc),
+            Err(e) if protected_by_windows(r, &e.to_string()) => {
+                say!("AVISO: {} -> protegido por Windows, se omite", r.desc)
+            }
             Err(e) => ctx.fail(&r.desc, e),
         }
         out::step();
@@ -1187,6 +1204,28 @@ pub fn revert(file: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denied_policy_keys_are_warnings_not_failures() {
+        let p = crate::profile::load(Some("default")).unwrap();
+        let widgets = collect_rows(&p, 4)
+            .into_iter()
+            .find(|r| r.desc.contains("Widgets"))
+            .expect("el perfil trae el ajuste de Widgets");
+        assert!(protected_by_windows(
+            &widgets,
+            "Acceso denegado. (os error 5)"
+        ));
+        assert!(!protected_by_windows(&widgets, "otro error"));
+        // Una clave de usuario nunca se considera protegida.
+        let hkcu = collect_rows(&p, 4).into_iter().find(|r| match &r.item {
+            Item::Reg(i, _) => i.hive.eq_ignore_ascii_case("HKCU"),
+            _ => false,
+        });
+        if let Some(r) = hkcu {
+            assert!(!protected_by_windows(&r, "os error 5"));
+        }
+    }
 
     #[test]
     fn yes_answers() {
