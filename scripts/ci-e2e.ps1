@@ -10,6 +10,7 @@ $approved = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApp
 $wsl = Join-Path $env:USERPROFILE '.wslconfig'
 $excl = Join-Path $env:RUNNER_TEMP 'carpeta con espacios'
 New-Item -ItemType Directory -Force $excl | Out-Null
+if (-not (Test-Path $run)) { New-Item -Path $run -Force | Out-Null }
 New-ItemProperty -Path $run -Name 'winlite-e2e' -Value 'notepad.exe' -Force | Out-Null
 
 function Invoke-Winlite {
