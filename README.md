@@ -26,9 +26,9 @@ Para compilarlo tú mismo: instala Rust (`winget install Rustlang.Rustup`) y eje
 | Fase | Qué hace | ¿Reversible? |
 |---|---|---|
 | 1 | Punto de restauración | — |
-| 2 | Telemetría, privacidad, servicios y tareas programadas | Sí |
+| 2 | Telemetría, privacidad (también la de Chrome), servicios y tareas programadas | Sí |
 | 3 | Desactiva programas de inicio y quita apps de Microsoft | Inicio sí, apps no |
-| 4 | Interfaz y rendimiento visual (animaciones, Game Bar, Modo Juego, Inicio rápido off…) | Sí |
+| 4 | Interfaz y rendimiento visual (animaciones, Game Bar, Modo Juego, Inicio rápido off…) y ajustes de rendimiento de Chrome | Sí |
 | 5 | Limpieza: temporales, `DISM StartComponentCleanup`, TRIM | No |
 | 6 | Exclusiones de Defender (carpetas de Unity, Steam…) | Sí |
 | 7 | Límite de RAM para WSL2/Docker (`.wslconfig`) | Sí |
@@ -66,6 +66,8 @@ winlite-cli --profile .\profiles\mi-pc.toml apply --phase 2
 Para crear el de otro PC copia `profiles/default.toml`, cambia `name`, la lista `[startup] keep`, `[defender] exclusions`, `[wsl] memory_gb` y añade o quita bloques `[[reg]]`, `[[service]]` y `[[task]]` (solo en las fases 2 y 4). Tras editar un perfil incluido hay que recompilar; los perfiles pasados por ruta se leen al ejecutar.
 
 ## Qué no toca
+
+Sobre Chrome solo escribe directivas (`HKLM\\SOFTWARE\\Policies\\Google\\Chrome`): sin segundo plano ni arranque anticipado, ahorro de memoria, sin telemetría ni promociones. No toca sus actualizaciones ni la Navegación segura. Se revierten con el respaldo de cada fase; reinicia Chrome y comprueba en `chrome://policy`.
 
 Windows Update, Defender (salvo las exclusiones que tú definas), el servicio de búsqueda, `SysMain` ni el plan de energía. El plan de energía conviene dejarlo en Equilibrado con batería.
 

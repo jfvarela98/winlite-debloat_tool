@@ -270,3 +270,93 @@ phase = 2
 desc = "Disk Diagnostic Data Collector"
 path = '\Microsoft\Windows\DiskDiagnostic\'
 name = "Microsoft-Windows-DiskDiagnosticDataCollector"
+
+# --- Chrome (directivas de Google Chrome; inocuas si no esta instalado) ---
+
+[[reg]]
+phase = 2
+desc = "Chrome: sin informes de uso y fallos a Google"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Google\Chrome'
+name = "MetricsReportingEnabled"
+value = 0
+
+[[reg]]
+phase = 2
+desc = "Chrome: sin recopilacion anonima de URL"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Google\Chrome'
+name = "UrlKeyedAnonymizedDataCollectionEnabled"
+value = 0
+
+[[reg]]
+phase = 2
+desc = "Chrome: sin encuestas de opinion"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Google\Chrome'
+name = "FeedbackSurveysEnabled"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Chrome: no seguir en segundo plano al cerrarlo"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Google\Chrome'
+name = "BackgroundModeEnabled"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Chrome: sin arranque anticipado al iniciar Windows"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Google\Chrome'
+name = "StartupBoostEnabled"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Chrome: ahorro de memoria activado (suspende pestanas inactivas)"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Google\Chrome'
+name = "HighEfficiencyModeEnabled"
+value = 1
+
+[[reg]]
+phase = 4
+desc = "Chrome: sin pestanas promocionales"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Google\Chrome'
+name = "PromotionalTabsEnabled"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Chrome: sin seguimiento de precios de compras"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Google\Chrome'
+name = "ShoppingListEnabled"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Chrome: sin aviso de navegador predeterminado"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Google\Chrome'
+name = "DefaultBrowserSettingEnabled"
+value = 0
+
+[[reg]]
+phase = 4
+desc = "Chrome: sin precarga de paginas"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Google\Chrome'
+name = "NetworkPredictionOptions"
+value = 2
+
+[[reg]]
+phase = 4
+desc = "Chrome: sin descarga del modelo de IA local"
+hive = "HKLM"
+path = 'SOFTWARE\Policies\Google\Chrome'
+name = "GenAILocalFoundationalModelSettings"
+value = 1

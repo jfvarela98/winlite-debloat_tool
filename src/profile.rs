@@ -179,6 +179,22 @@ mod tests {
     }
 
     #[test]
+    fn profiles_include_chrome_policies() {
+        for arg in [None, Some("nitro5")] {
+            let p = load(arg).unwrap();
+            for name in ["BackgroundModeEnabled", "StartupBoostEnabled", "MetricsReportingEnabled"] {
+                assert!(
+                    p.reg.iter().any(|r| r.hive == "HKLM"
+                        && r.path == r"SOFTWARE\Policies\Google\Chrome"
+                        && r.name == name),
+                    "falta {}",
+                    name
+                );
+            }
+        }
+    }
+
+    #[test]
     fn reg_values_parse_both_kinds() {
         let p = parse(
             r#"
