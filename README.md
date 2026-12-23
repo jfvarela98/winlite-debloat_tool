@@ -67,7 +67,7 @@ Para crear el de otro PC copia `profiles/default.toml`, cambia `name`, la lista 
 
 ## Qué no toca
 
-Sobre Chrome solo escribe directivas (`HKLM\\SOFTWARE\\Policies\\Google\\Chrome`): sin segundo plano ni arranque anticipado, ahorro de memoria, sin telemetría ni promociones. No toca sus actualizaciones ni la Navegación segura. Se revierten con el respaldo de cada fase; reinicia Chrome y comprueba en `chrome://policy`.
+Sobre Chrome solo escribe directivas (`HKLM\SOFTWARE\Policies\Google\Chrome`): sin segundo plano ni arranque anticipado, ahorro de memoria, sin telemetría ni promociones. No toca sus actualizaciones ni la Navegación segura. Se revierten con el respaldo de cada fase; reinicia Chrome y comprueba en `chrome://policy`.
 
 Windows Update, Defender (salvo las exclusiones que tú definas), el servicio de búsqueda, `SysMain` ni el plan de energía. El plan de energía conviene dejarlo en Equilibrado con batería.
 
