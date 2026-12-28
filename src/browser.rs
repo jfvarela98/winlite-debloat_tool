@@ -626,22 +626,36 @@ pub fn close(b: &Installed) -> Result<()> {
         .to_string_lossy()
         .replace('\'', "''");
     let exe = b.exe.to_string_lossy().replace('\'', "''");
-    sys::ps(&format!(
+    let report = sys::ps(&format!(
         "function p {{ @(Get-Process -Name '{name}' -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq '{exe}' }}) }}; \
          for ($i = 0; $i -lt 20; $i++) {{ $w = @(p | Where-Object {{ $_.MainWindowHandle -ne 0 }}); if (-not $w) {{ break }}; \
          $w | ForEach-Object {{ [void]$_.CloseMainWindow() }}; Start-Sleep -Milliseconds 500 }}; \
          Start-Sleep -Milliseconds 1500; \
-         if (-not @(p | Where-Object {{ $_.MainWindowHandle -ne 0 }})) {{ p | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800 }}"
+         if (-not @(p | Where-Object {{ $_.MainWindowHandle -ne 0 }})) {{ p | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800 }}; \
+         p | ForEach-Object {{ '' + $_.Id + ' ventana=' + $_.MainWindowHandle + ' [' + $_.MainWindowTitle + ']' }}"
     ))?;
-    if is_running(&b.user_data) {
-        return Err(anyhow!(
-            "{} sigue abierto; ciérralo a mano y vuelve a aplicar",
-            b.name
-        ));
+    // Windows tarda un instante en soltar el `lockfile` despues de salir el proceso.
+    for _ in 0..20 {
+        if !is_running(&b.user_data) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    Ok(())
+    let left: Vec<&str> = report
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    Err(anyhow!(
+        "{} sigue abierto; ciérralo a mano y vuelve a aplicar (procesos restantes: {})",
+        b.name,
+        if left.is_empty() {
+            "ninguno visible".to_string()
+        } else {
+            left.join("; ")
+        }
+    ))
 }
-
 // ---------- Flags en `Local State` ----------
 
 const LABS: &str = "enabled_labs_experiments";
@@ -867,7 +881,10 @@ mod tests {
             .unwrap();
         std::thread::sleep(std::time::Duration::from_secs(10));
         assert!(is_running(&b.user_data), "Chrome no arranco");
-        close(&b).unwrap();
+        if let Err(e) = close(&b) {
+            let all = sys::ps("Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | ForEach-Object { '' + $_.ProcessId + ' padre=' + $_.ParentProcessId + ' ' + $_.CommandLine }");
+            panic!("{e}\n{all:?}");
+        }
         assert!(!is_running(&b.user_data));
         let _ = child.wait();
         write_flags(
