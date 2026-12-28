@@ -1,4 +1,4 @@
-use crate::{engine, profile, sys};
+use crate::{browser, engine, profile, say, sys};
 use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
 use std::io::{self, Write};
@@ -54,6 +54,32 @@ enum Cmd {
     },
     /// Revierte los cambios de un archivo de respaldo
     Revert { file: String },
+    /// Detecta navegadores Chromium y los optimiza (sin --apply solo muestra el estado)
+    Browsers {
+        /// Aplicar los ajustes recomendados
+        #[arg(long)]
+        apply: bool,
+        /// Incluir tambien los opcionales (tienen contrapartidas)
+        #[arg(long)]
+        all: bool,
+        /// Solo estos: chrome, edge, brave, vivaldi, chromium, opera, operagx
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// Cerrar los navegadores abiertos para poder cambiar sus flags
+        #[arg(long)]
+        close: bool,
+        /// No pedir confirmacion
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Plan de energia "Maximo rendimiento" (sin --apply solo muestra el estado)
+    Power {
+        #[arg(long)]
+        apply: bool,
+        /// No pedir confirmacion
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Lista las fases
     Phases,
     /// Asistente en consola (lo que hace el doble clic en winlite-cli.exe)
@@ -161,6 +187,108 @@ fn interactive(profile: profile::Profile, profile_arg: &Option<String>) -> Resul
     Ok(())
 }
 
+fn browsers_cmd(
+    prof: profile::Profile,
+    apply: bool,
+    all: bool,
+    only: &[String],
+    close: bool,
+    yes: bool,
+) -> Result<()> {
+    if let Some(bad) = only.iter().find(|i| browser::kind(i).is_none()) {
+        return Err(anyhow!("navegador desconocido: {bad}"));
+    }
+    let found: Vec<_> = engine::scan_browsers()
+        .into_iter()
+        .filter(|b| only.is_empty() || only.iter().any(|i| i == b.info.id))
+        .collect();
+    if found.is_empty() {
+        say!("No se encontraron navegadores basados en Chromium.");
+        return Ok(());
+    }
+    let mut plans = vec![];
+    for b in &found {
+        say!(
+            "\n{} {}{}",
+            b.info.name,
+            b.info.version.as_deref().unwrap_or(""),
+            if b.running { " (abierto)" } else { "" }
+        );
+        for r in &b.rows {
+            let tag = if r.st == engine::St::Applied {
+                "[ OK ]"
+            } else {
+                "[PEND]"
+            };
+            say!("  {tag} {}  ({})", r.desc, r.cur);
+        }
+        for (f, active) in browser::FLAGS.iter().zip(&b.flags) {
+            let tag = if *active { "[ OK ]" } else { "[PEND]" };
+            say!("  {tag} flag {}: {}", f.id, f.desc);
+        }
+        let (rows, flags) = if all {
+            (vec![true; b.rows.len()], vec![true; browser::FLAGS.len()])
+        } else {
+            engine::recommended_browser(b)
+        };
+        plans.extend(engine::BrowserPlan::select(b, &rows, &flags, close));
+    }
+    if !apply {
+        say!("\nPara aplicar lo recomendado: winlite-cli browsers --apply");
+        return Ok(());
+    }
+    if plans.is_empty() {
+        say!("\nNada que aplicar.");
+        return Ok(());
+    }
+    let n: usize = plans.iter().map(|p| p.steps()).sum();
+    let mut ctx = engine::Ctx::new(prof, false, yes);
+    if !ctx.confirm(&format!("\nAplicar {n} ajustes a los navegadores?")) {
+        say!("No se aplico nada.");
+        return Ok(());
+    }
+    // Ya confirmado: el proceso elevado no vuelve a preguntar.
+    if plans.iter().any(|p| !p.rows.is_empty()) {
+        let mut args: Vec<String> = std::env::args().skip(1).collect();
+        args.push("--yes".into());
+        if relaunch_if_needed(Some(args))? {
+            return Ok(());
+        }
+    }
+    engine::apply_browsers(&mut ctx, &plans);
+    ctx.save_backup("fase8");
+    finish(&ctx)
+}
+
+fn power_cmd(prof: profile::Profile, apply: bool, yes: bool) -> Result<()> {
+    let state = crate::power::query()?;
+    say!("Plan activo: {}", state.active.name);
+    if state.is_ultimate() {
+        say!("Maximo rendimiento ya esta activo.");
+        return Ok(());
+    }
+    if state.battery {
+        say!("Aviso: este equipo tiene bateria; con este plan durara menos.");
+    }
+    if !apply {
+        say!("Para activarlo: winlite-cli power --apply");
+        return Ok(());
+    }
+    let mut ctx = engine::Ctx::new(prof, false, yes);
+    if !ctx.confirm("Activar Maximo rendimiento?") {
+        say!("No se aplico nada.");
+        return Ok(());
+    }
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    args.push("--yes".into());
+    if relaunch_if_needed(Some(args))? {
+        return Ok(());
+    }
+    engine::apply_power(&mut ctx);
+    ctx.save_backup("fase9");
+    finish(&ctx)
+}
+
 fn run(cli: Cli) -> Result<()> {
     if let Some(dir) = &cli.cwd {
         std::env::set_current_dir(dir)?;
@@ -169,6 +297,14 @@ fn run(cli: Cli) -> Result<()> {
 
     match cli.cmd {
         None | Some(Cmd::Interactive) => interactive(prof, &cli.profile),
+        Some(Cmd::Browsers {
+            apply,
+            all,
+            only,
+            close,
+            yes,
+        }) => browsers_cmd(prof, apply, all, &only, close, yes),
+        Some(Cmd::Power { apply, yes }) => power_cmd(prof, apply, yes),
         Some(Cmd::Phases) => {
             for (n, name) in profile::PHASES {
                 println!("  {}  {}", n, name);

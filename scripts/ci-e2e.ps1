@@ -53,4 +53,40 @@ if ($diff) { $diff | Format-Table -AutoSize | Out-String | Write-Host; throw 'Re
 
 Remove-ItemProperty -Path $run -Name 'winlite-e2e'
 Remove-Item -Recurse -Force $backups
+# ---------- Navegadores y plan de energia ----------
+$states = @("$env:LOCALAPPDATA\Google\Chrome\User Data\Local State",
+            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Local State")
+foreach ($s in $states) {
+    if (-not (Test-Path $s)) {
+        New-Item -ItemType Directory -Force (Split-Path $s) | Out-Null
+        [IO.File]::WriteAllText($s, '{}')
+    }
+}
+
+function Get-BrowserSnapshot {
+    foreach ($k in 'HKLM:\SOFTWARE\Policies\Google\Chrome', 'HKLM:\SOFTWARE\Policies\Microsoft\Edge') {
+        $item = Get-Item $k -ErrorAction SilentlyContinue
+        if ($item) { $item.GetValueNames() | Sort-Object | ForEach-Object { "$k $_=$($item.GetValue($_))" } }
+    }
+    foreach ($s in $states) {
+        $labs = (Get-Content $s -Raw -Encoding UTF8 | ConvertFrom-Json).browser.enabled_labs_experiments
+        "$s flags=$($labs -join ',')"
+    }
+    "plan=$([regex]::Match((powercfg /getactivescheme | Out-String), '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}').Value)"
+}
+
+$before = @(Get-BrowserSnapshot)
+Invoke-Winlite browsers --apply --all --yes --close | Out-Null
+$after = Invoke-Winlite browsers --only 'chrome,edge'
+if ($after -match '\[PEND\]') { throw 'Quedaron ajustes de navegador pendientes.' }
+Invoke-Winlite power --apply --yes | Out-Null
+if ((Invoke-Winlite power) -notmatch 'ya esta activo') { throw 'No se activo Maximo rendimiento.' }
+
+$files = @(Get-ChildItem $backups -Filter *.json)
+if ($files.Count -lt 1) { throw 'Faltan respaldos de navegadores.' }
+foreach ($f in $files) { Invoke-Winlite revert $f.FullName | Out-Null }
+
+$diff = Compare-Object $before @(Get-BrowserSnapshot)
+if ($diff) { $diff | Format-Table -AutoSize | Out-String -Width 200 | Write-Host; throw 'Revertir navegadores/energia no restauro el estado.' }
+Remove-Item -Recurse -Force $backups
 Write-Host 'OK: aplicar y revertir verificados.'
