@@ -1,6 +1,8 @@
 //! Interfaz grafica (egui): tarjetas con casillas, estado por colores y una barra de accion fija.
+use crate::browser;
 use crate::engine::{
-    self, BackupInfo, CleanOpts, Ctx, DefState, Item, Plan, Row, Scan, St, StartupEntry,
+    self, BackupInfo, BrowserPlan, BrowserState, CleanOpts, Ctx, DefState, Item, Plan, Row, Scan,
+    St, StartupEntry,
 };
 use crate::out::{self, Event};
 use crate::profile::{self, Profile};
@@ -194,6 +196,13 @@ fn plan_from(scan: &Scan, s: &Sel) -> Plan {
             dism: s.clean[1],
             trim: s.clean[2],
         }),
+        browsers: scan
+            .browsers
+            .iter()
+            .zip(&s.browsers)
+            .filter_map(|(b, sel)| BrowserPlan::select(b, &sel.rows, &sel.flags, s.close_browsers))
+            .collect(),
+        power: s.power && scan.power.as_ref().is_some_and(|p| !p.is_ultimate()),
     };
     // El punto de restauracion necesita administrador: sin el se omite.
     plan.restore_point = s.restore && scan.admin && !plan.is_empty();
@@ -208,6 +217,7 @@ enum Tab {
     Privacidad,
     Inicio,
     Interfaz,
+    Navegadores,
     Limpieza,
     Defender,
     Wsl,
@@ -219,6 +229,7 @@ const TABS: &[(Tab, &str)] = &[
     (Tab::Privacidad, "Privacidad y servicios"),
     (Tab::Inicio, "Inicio y apps"),
     (Tab::Interfaz, "Interfaz y rendimiento"),
+    (Tab::Navegadores, "Navegadores"),
     (Tab::Limpieza, "Limpieza de disco"),
     (Tab::Defender, "Defender"),
     (Tab::Wsl, "WSL / Docker"),
@@ -237,6 +248,22 @@ struct Sel {
     wsl_gb: u32,
     clean: [bool; 3],
     restore: bool,
+    browsers: Vec<BrowserSel>,
+    close_browsers: bool,
+    power: bool,
+}
+
+#[derive(Default, Clone)]
+struct BrowserSel {
+    rows: Vec<bool>,
+    flags: Vec<bool>,
+}
+
+impl BrowserSel {
+    fn recommended(b: &BrowserState) -> BrowserSel {
+        let (rows, flags) = engine::recommended_browser(b);
+        BrowserSel { rows, flags }
+    }
 }
 
 impl Sel {
@@ -256,6 +283,10 @@ impl Sel {
             wsl_gb: (ram_gb / 2).max(2),
             clean: [false; 3],
             restore: true,
+            browsers: scan.browsers.iter().map(BrowserSel::recommended).collect(),
+            close_browsers: false,
+            // Gasta mas energia: lo decide el usuario.
+            power: false,
         }
     }
 
@@ -263,6 +294,11 @@ impl Sel {
         let mut s = Sel::recommended(scan, ram_gb);
         s.appx = vec![true; scan.appx.len()];
         s.clean = [true; 3];
+        for b in &mut s.browsers {
+            b.rows.iter_mut().for_each(|x| *x = true);
+            b.flags.iter_mut().for_each(|x| *x = true);
+        }
+        s.power = true;
         s
     }
 
@@ -277,6 +313,16 @@ impl Sel {
             wsl_gb: self.wsl_gb,
             clean: [false; 3],
             restore: self.restore,
+            browsers: self
+                .browsers
+                .iter()
+                .map(|b| BrowserSel {
+                    rows: vec![false; b.rows.len()],
+                    flags: vec![false; b.flags.len()],
+                })
+                .collect(),
+            close_browsers: self.close_browsers,
+            power: false,
         }
     }
 }
@@ -468,6 +514,8 @@ impl App {
                     defender: vec!["D:\\Unity".into()],
                     wsl_gb: Some(8),
                     clean: Some(CleanOpts::ALL),
+                    browsers: self.build_plan().browsers,
+                    power: true,
                     ..Plan::default()
                 })));
             }
@@ -540,7 +588,8 @@ impl App {
         match tab {
             Tab::Privacidad => p.rows2.len(),
             Tab::Inicio => p.startup.len() + p.appx.len(),
-            Tab::Interfaz => p.rows4.len(),
+            Tab::Interfaz => p.rows4.len() + p.power as usize,
+            Tab::Navegadores => p.browsers.iter().map(|b| b.steps()).sum(),
             Tab::Limpieza => p.clean.map(|c| c.count()).unwrap_or(0),
             Tab::Defender => p.defender.len(),
             Tab::Wsl => p.wsl_gb.is_some() as usize,
@@ -588,6 +637,102 @@ impl App {
             for i in idx {
                 row_ui(ui, &rows[i], &mut sel[i]);
             }
+        });
+    }
+
+    fn page_navegadores(&mut self, ui: &mut Ui) {
+        page_title(
+            ui,
+            "Navegadores",
+            "Chrome y otros navegadores Chromium: menos consumo, sin IA ni telemetría. Todo se puede revertir.",
+        );
+        let busy = self.busy();
+        let Some(scan) = &self.scan else { return };
+        if scan.browsers.is_empty() {
+            card(ui, |ui| {
+                ui.label(
+                    RichText::new("No se encontraron navegadores basados en Chromium.")
+                        .color(MUTED),
+                );
+            });
+            return;
+        }
+        let admin = scan.admin;
+        let mut one_click = false;
+        card(ui, |ui| {
+            ui.label(RichText::new("Un solo clic").strong().size(15.0));
+            ui.label(
+                RichText::new(
+                    "Aplica lo recomendado a todos los navegadores detectados. Lo que tiene contrapartidas se queda sin tocar.",
+                )
+                .color(MUTED),
+            );
+            ui.add_space(4.0);
+            let r = ui.add_enabled(admin && !busy, accent_button("Optimizar navegadores"));
+            if !admin {
+                r.on_disabled_hover_text("Necesita permisos de administrador");
+            } else if r.clicked() {
+                one_click = true;
+            }
+            ui.label(
+                RichText::new(
+                    "Después el navegador indicará que lo administra tu organización: es normal, son las directivas que se acaban de poner.",
+                )
+                .color(MUTED)
+                .size(12.0),
+            );
+        });
+        for (b, sel) in scan.browsers.iter().zip(self.sel.browsers.iter_mut()) {
+            browser_ui(ui, b, sel);
+        }
+        if one_click {
+            self.sel.browsers = scan.browsers.iter().map(BrowserSel::recommended).collect();
+            let all = plan_from(scan, &self.sel);
+            let plan = Plan {
+                restore_point: self.sel.restore && !all.browsers.is_empty(),
+                browsers: all.browsers,
+                ..Plan::default()
+            };
+            if plan.is_empty() {
+                self.notice = Some("Los navegadores ya tienen todo lo recomendado.".into());
+            } else {
+                self.confirm = Some(Confirm::Apply(Box::new(plan)));
+            }
+        }
+    }
+
+    fn power_card(&mut self, ui: &mut Ui) {
+        let Some(state) = self.scan.as_ref().and_then(|s| s.power.as_ref()) else {
+            return;
+        };
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Plan de energía").strong().size(15.0));
+                chip(ui, "reversible", OK);
+                chip(ui, &format!("actual: {}", state.active.name), ACCENT);
+            });
+            ui.add_space(4.0);
+            let on = state.is_ultimate();
+            let mut v = on || self.sel.power;
+            ui.add_enabled(
+                !on,
+                egui::Checkbox::new(
+                    &mut v,
+                    "Activar «Máximo rendimiento» (plan oculto de Windows)",
+                ),
+            );
+            if !on {
+                self.sel.power = v;
+            }
+            ui.label(
+                RichText::new(if state.battery {
+                    "Este equipo tiene batería: con este plan durará menos y se calentará más."
+                } else {
+                    "Evita que la CPU y los discos bajen a reposo: más respuesta a cambio de más consumo."
+                })
+                .color(if state.battery { WARN } else { MUTED })
+                .size(12.0),
+            );
         });
     }
 
@@ -1212,6 +1357,16 @@ impl App {
         let Some(c) = self.confirm.take() else { return };
         let mut keep = true;
         let mut run = false;
+        let open_now: Vec<&str> = match &c {
+            Confirm::Apply(plan) => plan
+                .browsers
+                .iter()
+                .filter(|b| browser::is_running(&b.info.user_data))
+                .map(|b| b.info.id)
+                .collect(),
+            Confirm::Revert(_) => vec![],
+        };
+        let mut close_now = self.sel.close_browsers;
         egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
             ui.set_width(430.0);
             match &c {
@@ -1238,8 +1393,47 @@ impl App {
                     if let Some(g) = plan.wsl_gb {
                         ui.label(format!("•  Límite de WSL2: {g} GB"));
                     }
+                    for b in &plan.browsers {
+                        ui.label(format!(
+                            "•  {}: {}",
+                            b.info.name,
+                            plural(b.steps(), "ajuste", "ajustes")
+                        ));
+                    }
+                    if plan.power {
+                        ui.label("•  Plan de energía «Máximo rendimiento»");
+                    }
                     if plan.restore_point {
                         ui.label("•  Punto de restauración previo");
+                    }
+                    let open: Vec<&str> = plan
+                        .browsers
+                        .iter()
+                        .filter(|b| !b.flags.is_empty() && open_now.contains(&b.info.id))
+                        .map(|b| b.info.name)
+                        .collect();
+                    if !open.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Para cambiar sus flags hay que cerrar: {}.",
+                                open.join(", ")
+                            ))
+                            .color(WARN),
+                        );
+                        ui.checkbox(
+                            &mut close_now,
+                            "Cerrarlos ahora (las pestañas se recuperan con Ctrl+Mayús+T)",
+                        );
+                        if !close_now {
+                            ui.label(
+                                RichText::new(
+                                    "Sin cerrarlos, los flags fallarán; lo demás se aplica.",
+                                )
+                                .color(MUTED)
+                                .size(12.0),
+                            );
+                        }
                     }
                     if plan.irreversible() > 0 {
                         ui.add_space(6.0);
@@ -1307,9 +1501,13 @@ impl App {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             keep = false;
         }
+        self.sel.close_browsers = close_now;
         if run {
             match c {
-                Confirm::Apply(plan) => self.start_apply(*plan),
+                Confirm::Apply(mut plan) => {
+                    plan.browsers.iter_mut().for_each(|b| b.close = close_now);
+                    self.start_apply(*plan)
+                }
                 Confirm::Revert(i) => {
                     if let Some(b) = self.backups.get(i) {
                         let path = b.path.clone();
@@ -1330,6 +1528,8 @@ fn tag_name(tag: &str) -> &'static str {
         "fase4" => "Interfaz y rendimiento",
         "fase6" => "Exclusiones de Defender",
         "fase7" => "Límite de WSL2",
+        "fase8" => "Navegadores",
+        "fase9" => "Plan de energía",
         _ => "Respaldo",
     }
 }
@@ -1352,6 +1552,88 @@ fn row_ui(ui: &mut Ui, row: &Row, sel: &mut bool) {
             ),
             St::Missing => chip(ui, "no existe en este equipo", MUTED),
         });
+    });
+}
+
+fn browser_ui(ui: &mut Ui, b: &BrowserState, sel: &mut BrowserSel) {
+    let Some(kind) = browser::kind(b.info.id) else {
+        return;
+    };
+    let pending = b.rows.iter().filter(|r| r.st == St::Pending).count()
+        + b.flags.iter().filter(|a| !**a).count();
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(b.info.name).strong().size(15.0));
+            if let Some(v) = &b.info.version {
+                ui.label(RichText::new(v).color(MUTED).size(12.0));
+            }
+            chip(
+                ui,
+                &plural(pending, "pendiente", "pendientes"),
+                if pending > 0 { WARN } else { OK },
+            );
+            if b.running {
+                chip(ui, "abierto", ACCENT);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Ninguno").clicked() {
+                    sel.rows.iter_mut().for_each(|x| *x = false);
+                    sel.flags.iter_mut().for_each(|x| *x = false);
+                }
+                if ui.small_button("Recomendado").clicked() {
+                    *sel = BrowserSel::recommended(b);
+                }
+            });
+        });
+        if kind.policy_key.is_none() {
+            ui.label(RichText::new("No admite directivas: solo flags.").color(MUTED));
+        }
+        for group in browser::Group::ALL {
+            let idx: Vec<usize> = kind
+                .tweaks()
+                .enumerate()
+                .filter(|(_, t)| t.group == group)
+                .map(|(i, _)| i)
+                .collect();
+            if idx.is_empty() {
+                continue;
+            }
+            let todo = idx.iter().filter(|i| b.rows[**i].st == St::Pending).count();
+            let marked = idx.iter().filter(|i| sel.rows[**i]).count();
+            let header = if todo == 0 {
+                format!("{} (todo aplicado)", group.title())
+            } else {
+                format!("{} ({marked} de {todo} marcados)", group.title())
+            };
+            egui::CollapsingHeader::new(header)
+                .id_salt((b.info.id, group.title()))
+                .show(ui, |ui| {
+                    for i in &idx {
+                        row_ui(ui, &b.rows[*i], &mut sel.rows[*i]);
+                    }
+                });
+        }
+        let marked = sel.flags.iter().filter(|x| **x).count();
+        egui::CollapsingHeader::new(format!("Flags ({})", plural(marked, "marcado", "marcados")))
+            .id_salt((b.info.id, "flags"))
+            .show(ui, |ui| {
+                for (i, f) in browser::FLAGS.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let active = b.flags[i];
+                        let mut v = active || sel.flags[i];
+                        ui.add_enabled(!active, egui::Checkbox::new(&mut v, f.desc))
+                            .on_hover_text(f.id);
+                        if !active {
+                            sel.flags[i] = v;
+                        }
+                        if active {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                chip(ui, "activado", OK)
+                            });
+                        }
+                    });
+                }
+            });
     });
 }
 
@@ -1436,8 +1718,10 @@ impl eframe::App for App {
                                     "Interfaz y rendimiento",
                                     "Animaciones, sugerencias, Xbox Game Bar, Modo Juego e Inicio rápido.",
                                 );
+                                self.power_card(ui);
                                 self.rows_section(ui, "Ajustes", 4, |_| true);
                             }
+                            Tab::Navegadores => self.page_navegadores(ui),
                             Tab::Limpieza => self.page_limpieza(ui),
                             Tab::Defender => self.page_defender(ui),
                             Tab::Wsl => self.page_wsl(ui),
@@ -1568,52 +1852,15 @@ fn schedule_screenshot(ctx: &egui::Context) {
     });
 }
 
-/// Icono de la ventana: cuadrado azul redondeado con una marca de verificacion.
+/// Icono de la ventana (el mismo que `build.rs` incrusta en el .exe).
 fn app_icon() -> egui::IconData {
     const N: usize = 64;
-    let mut rgba = vec![0u8; N * N * 4];
-    let inside = |x: f32, y: f32| {
-        let (cx, cy) = ((x - 31.5).abs() - 23.0, (y - 31.5).abs() - 23.0);
-        let (qx, qy) = (cx.max(0.0), cy.max(0.0));
-        (qx * qx + qy * qy).sqrt() - 8.0 <= 0.0 && cx.max(cy) <= 8.0
-    };
-    let seg = |px: f32, py: f32, a: (f32, f32), b: (f32, f32)| {
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let t = (((px - a.0) * dx + (py - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-        ((px - a.0 - t * dx).powi(2) + (py - a.1 - t * dy).powi(2)).sqrt()
-    };
-    for y in 0..N {
-        for x in 0..N {
-            let (fx, fy) = (x as f32, y as f32);
-            if !inside(fx, fy) {
-                continue;
-            }
-            let shade = 1.0 - fy / 160.0;
-            let mut c = [
-                (47.0 * shade) as u8,
-                (129.0 * shade) as u8,
-                (247.0 * shade) as u8,
-            ];
-            let d = seg(fx, fy, (17.0, 33.0), (28.0, 44.0)).min(seg(
-                fx,
-                fy,
-                (28.0, 44.0),
-                (47.0, 20.0),
-            ));
-            if d < 4.2 {
-                c = [255, 255, 255];
-            }
-            let i = (y * N + x) * 4;
-            rgba[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
-        }
-    }
     egui::IconData {
-        rgba,
+        rgba: crate::icon::rgba(N),
         width: N as u32,
         height: N as u32,
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1652,7 +1899,57 @@ mod tests {
                 ("C:\\b".into(), DefState::Done),
             ],
             wsl_memory: None,
+            browsers: vec![],
+            power: None,
         }
+    }
+
+    fn with_browser() -> Scan {
+        let row = |st| reg_row(st);
+        let kind = browser::kind("chrome").unwrap();
+        let mut rows: Vec<Row> = kind.tweaks().map(|_| row(St::Pending)).collect();
+        rows[0] = row(St::Applied);
+        let mut s = scan();
+        s.browsers = vec![BrowserState {
+            info: browser::Installed {
+                id: "chrome",
+                name: "Google Chrome",
+                exe: "chrome.exe".into(),
+                user_data: "no-existe".into(),
+                version: None,
+            },
+            rows,
+            flags: vec![false; browser::FLAGS.len()],
+            running: false,
+        }];
+        s.power = Some(crate::power::State {
+            active: crate::power::Plan {
+                guid: "381b4222-f694-41f0-9685-ff5bb260df2e".into(),
+                name: "Equilibrado".into(),
+                active: true,
+            },
+            plans: vec![],
+            battery: false,
+        });
+        s
+    }
+
+    #[test]
+    fn recommended_covers_browsers_but_not_tradeoffs_or_power() {
+        let sc = with_browser();
+        let kind = browser::kind("chrome").unwrap();
+        let p = plan_from(&sc, &Sel::recommended(&sc, 16));
+        let recommended = kind.tweaks().filter(|t| t.recommended).count();
+        // El primero ya estaba aplicado y es recomendado.
+        assert_eq!(p.browsers[0].rows.len(), recommended - 1);
+        assert_eq!(p.browsers[0].flags.len(), 1);
+        assert!(!p.power && p.needs_admin());
+
+        let all = plan_from(&sc, &Sel::all_pending(&sc, 16));
+        assert_eq!(all.browsers[0].rows.len(), kind.tweaks().count() - 1);
+        assert!(all.power);
+        let none = plan_from(&sc, &Sel::recommended(&sc, 16).none());
+        assert!(none.browsers.is_empty() && !none.power);
     }
 
     #[test]

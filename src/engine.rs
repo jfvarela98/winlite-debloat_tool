@@ -1,6 +1,6 @@
 //! Logica de auditoria, aplicacion y reversion por fases.
 use crate::profile::{Profile, RegItem, RegValue, ServiceItem, TaskItem, PHASES};
-use crate::{out, say, sys};
+use crate::{browser, out, power, say, sys};
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -72,6 +72,19 @@ pub enum Backup {
         bak_path: Option<String>,
         label: String,
     },
+    /// Flags de un navegador en su `Local State`.
+    Flags {
+        path: String,
+        names: Vec<String>,
+        previous: Vec<String>,
+        label: String,
+    },
+    /// Plan de energia que estaba activo.
+    Power {
+        previous: String,
+        created: bool,
+        label: String,
+    },
 }
 
 impl Backup {
@@ -82,7 +95,9 @@ impl Backup {
             | Backup::Task { label, .. }
             | Backup::Startup { label, .. }
             | Backup::Defender { label, .. }
-            | Backup::File { label, .. } => label,
+            | Backup::File { label, .. }
+            | Backup::Flags { label, .. }
+            | Backup::Power { label, .. } => label,
         }
     }
 }
@@ -280,21 +295,25 @@ fn print_row(st: St, desc: &str, cur: &str) {
     say!("  {} {}  ({})", tag, desc, cur);
 }
 
+fn reg_row(i: RegItem) -> Row {
+    let cur = sys::reg_get(&i.hive, &i.path, &i.name);
+    let (st, txt) = match &cur {
+        None => (St::Pending, "sin definir".to_string()),
+        Some(v) if *v == i.value => (St::Applied, fmt_val(v)),
+        Some(v) => (St::Pending, fmt_val(v)),
+    };
+    Row {
+        st,
+        cur: txt,
+        desc: i.desc.clone(),
+        item: Item::Reg(i, cur),
+    }
+}
+
 pub fn collect_rows(p: &Profile, phase: u8) -> Vec<Row> {
     let mut rows = vec![];
     for i in p.reg.iter().filter(|i| i.phase == phase) {
-        let cur = sys::reg_get(&i.hive, &i.path, &i.name);
-        let (st, txt) = match &cur {
-            None => (St::Pending, "sin definir".to_string()),
-            Some(v) if *v == i.value => (St::Applied, fmt_val(v)),
-            Some(v) => (St::Pending, fmt_val(v)),
-        };
-        rows.push(Row {
-            st,
-            cur: txt,
-            desc: i.desc.clone(),
-            item: Item::Reg(i.clone(), cur),
-        });
+        rows.push(reg_row(i.clone()));
     }
     for i in p.service.iter().filter(|i| i.phase == phase) {
         let (st, txt, old) = match sys::service_start(&i.name) {
@@ -890,6 +909,155 @@ fn phase7(ctx: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
+// ---------- Navegadores ----------
+
+/// Estado de un navegador instalado.
+#[derive(Clone)]
+pub struct BrowserState {
+    pub info: browser::Installed,
+    /// Directivas, en el mismo orden que `browser::Kind::tweaks`.
+    pub rows: Vec<Row>,
+    /// Flags ya activos, en el mismo orden que `browser::FLAGS`.
+    pub flags: Vec<bool>,
+    pub running: bool,
+}
+
+pub fn scan_browsers() -> Vec<BrowserState> {
+    browser::detect()
+        .into_iter()
+        .map(|info| {
+            let kind = browser::kind(info.id).expect("navegador del catalogo");
+            BrowserState {
+                rows: kind
+                    .tweaks()
+                    .filter_map(|t| browser::reg_item(kind, t))
+                    .map(reg_row)
+                    .collect(),
+                flags: browser::active_flags(&info),
+                running: browser::is_running(&info.user_data),
+                info,
+            }
+        })
+        .collect()
+}
+
+/// Lo elegido para un navegador.
+#[derive(Clone)]
+pub struct BrowserPlan {
+    pub info: browser::Installed,
+    pub rows: Vec<Row>,
+    pub flags: Vec<&'static browser::Flag>,
+    /// Cerrarlo si esta abierto: los flags solo se pueden escribir con el navegador cerrado.
+    pub close: bool,
+}
+
+impl BrowserPlan {
+    /// Lo marcado por `rows` y `flags` (en paralelo a `BrowserState`). None si no hay nada pendiente.
+    pub fn select(
+        state: &BrowserState,
+        rows: &[bool],
+        flags: &[bool],
+        close: bool,
+    ) -> Option<BrowserPlan> {
+        let plan = BrowserPlan {
+            info: state.info.clone(),
+            rows: state
+                .rows
+                .iter()
+                .zip(rows)
+                .filter(|(r, on)| **on && r.st == St::Pending)
+                .map(|(r, _)| r.clone())
+                .collect(),
+            flags: browser::FLAGS
+                .iter()
+                .zip(flags)
+                .zip(&state.flags)
+                .filter(|((_, on), active)| **on && !**active)
+                .map(|((f, _), _)| f)
+                .collect(),
+            close,
+        };
+        (!plan.rows.is_empty() || !plan.flags.is_empty()).then_some(plan)
+    }
+
+    pub fn steps(&self) -> usize {
+        self.rows.len() + self.flags.len()
+    }
+}
+
+/// Seleccion recomendada de un navegador: (directivas, flags).
+pub fn recommended_browser(state: &BrowserState) -> (Vec<bool>, Vec<bool>) {
+    let kind = browser::kind(state.info.id).expect("navegador del catalogo");
+    (
+        kind.tweaks()
+            .zip(&state.rows)
+            .map(|(t, r)| t.recommended && r.st == St::Pending)
+            .collect(),
+        browser::FLAGS
+            .iter()
+            .zip(&state.flags)
+            .map(|(f, active)| f.recommended && !active)
+            .collect(),
+    )
+}
+
+fn apply_flags(ctx: &mut Ctx, p: &BrowserPlan) {
+    let names: Vec<&str> = p.flags.iter().map(|f| f.id).collect();
+    let add: Vec<String> = p.flags.iter().map(|f| f.entry.to_string()).collect();
+    let state = p.info.local_state();
+    let closed = if p.close && browser::is_running(&p.info.user_data) {
+        say!("Cerrando {}...", p.info.name);
+        browser::close(&p.info)
+    } else {
+        Ok(())
+    };
+    match closed.and_then(|_| browser::write_flags(&state, &names, &add)) {
+        Ok(previous) => {
+            ctx.backups.push(Backup::Flags {
+                path: state.display().to_string(),
+                names: names.iter().map(|n| n.to_string()).collect(),
+                previous,
+                label: format!("Flags de {}: {}", p.info.name, names.join(", ")),
+            });
+            for f in &p.flags {
+                say!("OK: {}: {}", p.info.name, f.desc);
+                out::step();
+            }
+        }
+        Err(e) => {
+            ctx.fail(&format!("flags de {}", p.info.name), e);
+            p.flags.iter().for_each(|_| out::step());
+        }
+    }
+}
+
+pub fn apply_browsers(ctx: &mut Ctx, plans: &[BrowserPlan]) {
+    for p in plans {
+        say!("--- {} ---", p.info.name);
+        apply_rows(ctx, &p.rows);
+        if !p.flags.is_empty() {
+            apply_flags(ctx, p);
+        }
+    }
+}
+
+// ---------- Plan de energia ----------
+
+pub fn apply_power(ctx: &mut Ctx) {
+    match power::enable() {
+        Ok((previous, created)) => {
+            ctx.backups.push(Backup::Power {
+                previous,
+                created,
+                label: "Plan de energia: Maximo rendimiento".into(),
+            });
+            say!("OK: plan Maximo rendimiento activado");
+        }
+        Err(e) => ctx.fail("activar Maximo rendimiento", e),
+    }
+    out::step();
+}
+
 // ---------- Escaneo y plan (para la interfaz grafica) ----------
 
 /// Estado actual de todo lo que el perfil puede cambiar.
@@ -902,6 +1070,9 @@ pub struct Scan {
     pub appx_error: Option<String>,
     pub defender: Vec<(String, DefState)>,
     pub wsl_memory: Option<String>,
+    pub browsers: Vec<BrowserState>,
+    /// None si Windows no permite consultar los planes de energia.
+    pub power: Option<power::State>,
 }
 
 pub fn scan(p: &Profile, extra_defender: &[String]) -> Scan {
@@ -924,6 +1095,8 @@ pub fn scan(p: &Profile, extra_defender: &[String]) -> Scan {
         appx_error,
         defender: defender_status(&wanted),
         wsl_memory: wsl_current_memory(),
+        browsers: scan_browsers(),
+        power: power::query().ok(),
     }
 }
 
@@ -938,6 +1111,8 @@ pub struct Plan {
     pub defender: Vec<String>,
     pub wsl_gb: Option<u32>,
     pub clean: Option<CleanOpts>,
+    pub browsers: Vec<BrowserPlan>,
+    pub power: bool,
 }
 
 impl Plan {
@@ -951,6 +1126,8 @@ impl Plan {
             + self.defender.len()
             + self.wsl_gb.is_some() as usize
             + self.clean.map(|c| c.count()).unwrap_or(0)
+            + self.browsers.iter().map(|b| b.steps()).sum::<usize>()
+            + self.power as usize
     }
 
     /// Cambios que NO se pueden deshacer con un respaldo.
@@ -979,6 +1156,8 @@ impl Plan {
             || !self.appx.is_empty()
             || !self.defender.is_empty()
             || self.clean.is_some()
+            || self.browsers.iter().any(|b| !b.rows.is_empty())
+            || self.power
     }
 }
 
@@ -1014,6 +1193,16 @@ pub fn run_plan(ctx: &mut Ctx, plan: &Plan) {
             ctx.fail(".wslconfig", e);
         }
         ctx.save_backup("fase7");
+    }
+    if !plan.browsers.is_empty() {
+        say!("\n===== Navegadores =====");
+        apply_browsers(ctx, &plan.browsers);
+        ctx.save_backup("fase8");
+    }
+    if plan.power {
+        say!("\n===== Plan de energia =====");
+        apply_power(ctx);
+        ctx.save_backup("fase9");
     }
     if !plan.appx.is_empty() {
         say!("\n===== Apps de Microsoft =====");
@@ -1129,7 +1318,7 @@ pub fn backup_needs_admin(entries: &[Backup]) -> bool {
         Backup::Reg { hive, path, .. } | Backup::Startup { hive, path, .. } => {
             key_needs_admin(hive, path)
         }
-        Backup::File { .. } => false,
+        Backup::File { .. } | Backup::Flags { .. } => false,
         _ => true,
     })
 }
@@ -1185,6 +1374,18 @@ pub fn revert(file: &str) -> Result<()> {
                 (true, Some(bak)) => fs::copy(bak, path).map(|_| ()).map_err(anyhow::Error::from),
                 _ => fs::remove_file(path).map_err(anyhow::Error::from),
             },
+            Backup::Flags {
+                path,
+                names,
+                previous,
+                ..
+            } => {
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                browser::write_flags(Path::new(path), &names, previous).map(|_| ())
+            }
+            Backup::Power {
+                previous, created, ..
+            } => power::restore(previous, *created),
         };
         match res {
             Ok(_) => say!("Revertido: {}", b.label()),

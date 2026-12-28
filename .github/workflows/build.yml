@@ -26,6 +26,8 @@ jobs:
           cargo clippy --all-targets -- -D warnings
       - name: Pruebas
         run: cargo test --release
+      - name: Cerrar un Chrome real antes de cambiar flags
+        run: cargo test --release --lib closes_a_real_chrome -- --ignored
       - name: Compilar
         run: cargo build --release
       - name: Prueba completa (aplicar y revertir)
@@ -81,4 +83,6 @@ jobs:
             - `winlite-cli.exe`: version de consola (`winlite-cli audit`, `winlite-cli apply --phase 2,4`...).
             - `winlite-portable-x64.zip`: los dos programas, el README y los perfiles para editar.
             - Los ejecutables no estan firmados: si aparece SmartScreen, "Mas informacion" y "Ejecutar de todas formas".
+            - Navegadores (Chrome, Edge, Brave, Vivaldi, Chromium, Opera): pestaña **Navegadores** o `winlite-cli browsers --apply`.
+            - Plan de energia "Maximo rendimiento": en **Interfaz y rendimiento** o `winlite-cli power --apply`.
             - Cada fase guarda un respaldo en `backups\` junto al programa. Quitar apps y la limpieza de disco no se revierten.

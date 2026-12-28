@@ -9,10 +9,10 @@ Pensado para dejar rápido un Windows recién instalado como el de mi Acer Nitro
 
 1. Instala Windows y actualiza.
 2. Descarga `winlite.exe` desde la página de **Releases** de este repositorio. Es portable: no se instala ni necesita nada más (Windows 10/11 de 64 bits). `winlite-portable-x64.zip` añade la versión de consola, este README y los perfiles.
-   No está firmado: si aparece SmartScreen, pulsa *Más información* → *Ejecutar de todas formas*.
+   No está firmado: si aparece SmartScreen, pulsa *Más información* → *Ejecutar de todas formas* (ver [cómo firmarlo](docs/FIRMA.md)).
 3. Doble clic en `winlite.exe`:
    - **Resumen** muestra cuánto de cada área ya está aplicado.
-   - En cada sección (Privacidad, Inicio y apps, Interfaz, Limpieza, Defender, WSL) marca con las casillas lo que quieres. Cada ajuste dice qué valor tiene ahora y cuál quedará.
+   - En cada sección (Privacidad, Inicio y apps, Interfaz, Navegadores, Limpieza, Defender, WSL) marca con las casillas lo que quieres. Cada ajuste dice qué valor tiene ahora y cuál quedará.
    - Pulsa **Reiniciar como administrador** (aviso de Windows) y luego **Aplicar cambios**. Verás el progreso y el registro en vivo.
    - **Respaldos** permite revertir cualquier fase con un botón.
 4. Reinicia.
@@ -33,6 +33,26 @@ Para compilarlo tú mismo: instala Rust (`winget install Rustlang.Rustup`) y eje
 | 6 | Exclusiones de Defender (carpetas de Unity, Steam…) | Sí |
 | 7 | Límite de RAM para WSL2/Docker (`.wslconfig`) | Sí |
 
+## Navegadores
+
+La pestaña **Navegadores** detecta Chrome, Edge, Brave, Vivaldi, Chromium, Opera y Opera GX. El botón **Optimizar navegadores** aplica lo recomendado de una vez:
+
+- **Directivas** (registro, `HKLM\SOFTWARE\Policies\...`): no seguir en segundo plano, descargar y congelar pestañas inactivas, sin IA integrada ni modelo local de varios GB, sin telemetría ni promociones.
+- **Flags** (`Local State`): descargas en paralelo. El navegador debe estar cerrado; winlite puede cerrarlo si lo autorizas.
+
+Opcionales, sin marcar porque tienen contrapartida: ahorro de memoria al máximo, sin precarga de páginas, corrector y sugerencias en la nube desactivados, sin Google Cast y flags de GPU (rasterizado, zero-copy, ignorar la lista de GPU vetadas).
+
+Notas:
+
+- Muchos flags que circulan por foros ya vienen activados (QUIC, scroll suave, Skia Graphite, rasterizado por GPU) o no se deben tocar en Windows (DrDC). Solo se incluyen los comprobados en el código de Chromium 159.
+- `StartupBoostEnabled` es una directiva de Edge; en Chrome no hace nada.
+- El navegador mostrará que lo administra tu organización. Para quitarlo, revierte en **Respaldos**.
+- Las directivas de Chrome y Edge están verificadas; las de Brave y Vivaldi son menos estables. Comprueba en `chrome://policy` (`brave://policy`, `vivaldi://policy`). Opera no admite directivas.
+
+## Plan de energía «Máximo rendimiento»
+
+En **Interfaz y rendimiento** (o `winlite-cli power --apply`) se activa el plan oculto de Windows. Gasta más batería, por eso no entra en la selección recomendada. En portátiles con Modern Standby Windows puede rechazarlo; winlite lo avisa y no cambia nada. Se revierte al plan anterior desde **Respaldos**.
+
 ## Consola (`winlite-cli.exe`)
 
 ```powershell
@@ -44,6 +64,10 @@ winlite-cli apply --phase 1,2,3,4            # pide confirmación en cada fase
 winlite-cli apply --phase 1,2,3,4 --yes      # sin confirmaciones
 winlite-cli apply --phase 6 --defender-path "D:\Unity" --defender-path "D:\SteamLibrary"
 winlite-cli apply --phase 7 --wsl-memory-gb 6
+winlite-cli browsers                         # detecta navegadores y muestra su estado
+winlite-cli browsers --apply --close         # lo recomendado, cerrando los que estén abiertos
+winlite-cli browsers --apply --all --only chrome,edge
+winlite-cli power --apply                    # plan «Máximo rendimiento»
 winlite-cli revert .\backups\backup_fase2_XXXXXXXXXX.json
 ```
 
@@ -67,7 +91,7 @@ Para crear el de otro PC copia `profiles/default.toml`, cambia `name`, la lista 
 
 ## Qué no toca
 
-Windows Update, Defender (salvo las exclusiones que tú definas), el servicio de búsqueda, `SysMain` ni el plan de energía. El plan de energía conviene dejarlo en Equilibrado con batería.
+Windows Update, Defender (salvo las exclusiones que tú definas), el servicio de búsqueda ni `SysMain`. El plan de energía solo cambia si marcas «Máximo rendimiento»; con batería conviene dejarlo en Equilibrado.
 
 ## Scripts de PowerShell
 
